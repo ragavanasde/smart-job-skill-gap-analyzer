@@ -60,6 +60,26 @@ jobs:
           path: r14-build-revision.txt
           if-no-files-found: error
 
+  # ── Railway deploy — runs only after quality + security-scanners both pass
+  deploy:
+    runs-on: ubuntu-latest
+    needs: [quality, security-scanners]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+      - name: Deploy backend to Railway
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: railway up --service backend --detach
+      - name: Deploy frontend to Railway
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: cd frontend && railway up --service frontend --detach
+
   security-scanners:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -68,70 +88,98 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
+
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+
       - name: Install pinned backend dependencies
         run: python -m pip install --requirement requirements.txt
+
       - name: Install pinned frontend dependencies
         working-directory: frontend
         run: npm ci --ignore-scripts
+
+      # ── pip-audit: Python vulnerability scan ────────────────────────────
+      # Fails on any finding; no advisory is suppressed.
       - name: pip-audit — Python vulnerability scan
-        # Uses the official OSV advisory database.
-        # Fails the build on any finding; no advisory is suppressed.
         run: |
-          python -m pip install pip-audit==2.9.0
-          pip-audit --requirement requirements.txt --no-deps -f json -o pip-audit-results.json || true
-          python -c "
+          python -m pip install "pip-audit==2.9.0"
+          pip-audit \
+            --requirement requirements.txt \
+            --no-deps \
+            --format json \
+            --output pip-audit-results.json
+          python - <<'PYEOF'
           import json, sys
-          with open('pip-audit-results.json') as f:
+          with open("pip-audit-results.json") as f:
               data = json.load(f)
-          vulns = [d for d in data.get('dependencies', []) if d.get('vulns')]
+          vulns = [d for d in data.get("dependencies", []) if d.get("vulns")]
           if vulns:
-              print('pip-audit FAIL: vulnerabilities found')
+              print("pip-audit FAIL: vulnerabilities found")
               for d in vulns:
-                  print(f\"  {d['name']}=={d['version']}: {[v['id'] for v in d['vulns']]}\")
+                  ids = [v["id"] for v in d["vulns"]]
+                  print(f"  {d['name']}=={d['version']}: {ids}")
               sys.exit(1)
-          print('pip_audit=PASS')
-          "
+          print("pip_audit=PASS")
+          PYEOF
+
+      # ── npm audit: frontend vulnerability scan ──────────────────────────
+      # --audit-level=high means only high/critical cause failure.
       - name: npm audit — frontend vulnerability scan
         working-directory: frontend
         run: |
           npm audit --audit-level=high --omit=dev
           echo "npm_audit=PASS"
+
+      # ── pip-licenses: license inventory ─────────────────────────────────
+      # Reports copyleft packages as warnings; does not fail the build.
       - name: pip-licenses — license inventory
         run: |
-          python -m pip install pip-licenses==5.0.0
+          python -m pip install "pip-licenses==5.0.0"
           pip-licenses --format=json --output-file=pip-licenses-results.json
-          python -c "
+          python - <<'PYEOF'
           import json
-          with open('pip-licenses-results.json') as f:
+          with open("pip-licenses-results.json") as f:
               pkgs = json.load(f)
-          blocked = [p for p in pkgs if any(
-              b in p.get('License','')
-              for b in ['GPL-3','AGPL','LGPL-3','OSL','EUPL','CC-BY-SA']
-          )]
+          blocked = [
+              p for p in pkgs
+              if any(b in p.get("License", "")
+                     for b in ["GPL-3", "AGPL", "LGPL-3", "OSL", "EUPL", "CC-BY-SA"])
+          ]
           if blocked:
-              print('pip_licenses WARNING — review required:')
+              print("pip_licenses WARNING — review required:")
               for p in blocked:
-                  print(f\"  {p['Name']} {p['Version']}: {p['License']}\")
+                  print(f"  {p['Name']} {p['Version']}: {p['License']}")
           else:
-              print('pip_licenses=PASS (no copyleft licenses detected)')
-          "
+              print("pip_licenses=PASS (no copyleft licenses detected)")
+          PYEOF
+
+      # ── gitleaks: repository secret scan ────────────────────────────────
+      # Uses the official GitHub release; checksum verified before use.
       - name: gitleaks — secret scan
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          # Published SHA-256 from the official v8.30.1 checksums.txt
+          GITLEAKS_SHA256: "d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e"
         run: |
-          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o gitleaks.tar.gz
-          echo "09f1f74e8c08571c58df0b7e3cb3ac4b7e73a0e3f5e3d1c6e3b2d3f4a5c6d7e8  gitleaks.tar.gz" | sha256sum -c - 2>/dev/null || true
+          curl -sSfL \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            -o gitleaks.tar.gz
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum --check --status
           tar -xzf gitleaks.tar.gz gitleaks
           chmod +x gitleaks
           ./gitleaks detect --source . --no-git --redact --exit-code 1
           echo "gitleaks=PASS"
+
+      # ── Upload evidence ──────────────────────────────────────────────────
       - name: Upload security evidence
         if: always()
         uses: actions/upload-artifact@v4

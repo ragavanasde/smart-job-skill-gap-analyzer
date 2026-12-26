@@ -1,0 +1,13 @@
+[build]
+# Railway builds the React app using the frontend Dockerfile.
+# VITE_API_URL must be set as a Railway environment variable so the
+# build embeds the correct backend URL at compile time.
+builder = "dockerfile"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = ""
+healthcheckPath = "/healthz"
+healthcheckTimeout = 30
+restartPolicyType = "on_failure"
+restartPolicyMaxRetries = 3

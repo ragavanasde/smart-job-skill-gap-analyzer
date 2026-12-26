@@ -1,6 +1,35 @@
 # Project State
 
-## E4 Oracle Cloud deployment foundation (2026-12-26)
+## Hosting decision: Railway Free + Cloudflare R2 (2026-12-26)
+
+Oracle Cloud requires a credit card for identity verification. Switched to
+**Railway Free tier + Cloudflare R2** — both require no credit card.
+
+Files created:
+- `railway.toml` — backend Railway config (Dockerfile builder, /ready healthcheck)
+- `frontend/railway.toml` — frontend Railway config
+- `deploy/railway/RAILWAY_DEPLOY_RUNBOOK.md` — complete 8-stage setup guide
+- `.github/workflows/r14-ci.yml` — deploy job added (runs after quality + security-scanners)
+
+Architecture:
+- Backend: Railway Free (FastAPI, $0/month via $5 credit)
+- Database: Railway PostgreSQL (included in free $5 credit)
+- Frontend: Railway Static Site ($0 forever)
+- Resume storage: Cloudflare R2 (10 GB free, zero egress)
+- DNS + TLS + CDN: Cloudflare free tier
+- Sleep prevention: UptimeRobot free (pings /health every 5 min)
+- CI/CD: GitHub Actions → auto-deploys to Railway on push to main
+
+Cost: $0/month. No credit card required anywhere.
+Upgrade path: Railway Hobby $5/month when always-on needed.
+
+**Owner next actions:**
+1. Push current changes: `git add -A && git commit -m "..." && git push`
+2. Create Railway account at railway.app (GitHub login, no card)
+3. Create Cloudflare account + R2 bucket (email only, no card)
+4. Follow deploy/railway/RAILWAY_DEPLOY_RUNBOOK.md stages 1–7
+
+
 
 Oracle Cloud Free Tier deployment stack created under `deploy/oracle/`:
 
