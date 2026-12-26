@@ -1,6 +1,26 @@
 # Project State
 
-## Hosting decision: Railway Free + Cloudflare R2 (2026-12-26)
+## Hosting decision: Railway Free + Railway Volume (2026-12-26)
+
+Cloudflare R2 and Backblaze B2 both require a credit card even for free tiers.
+Oracle Cloud requires a credit card for identity verification.
+
+**Final stack — 100% free, no credit card required:**
+- Backend + PostgreSQL: Railway Free (GitHub login only)
+- Resume storage: Railway Volume /data/resumes (500 MB, persistent)
+- Frontend: Railway Static Site
+- DNS + TLS: Cloudflare free (email only — DNS only, not R2)
+- Sleep prevention: UptimeRobot free (email only)
+- CI/CD + auto-deploy: GitHub Actions → RAILWAY_TOKEN secret
+
+Files updated:
+- `railway.toml` — adds Volume mount at /data/resumes
+- `deploy/railway/RAILWAY_DEPLOY_RUNBOOK.md` — 8-stage no-card runbook
+
+Owner has Railway account. Next action: Stage 2 of runbook
+(create project, add PostgreSQL, add Volume, set env vars).
+
+
 
 Oracle Cloud requires a credit card for identity verification. Switched to
 **Railway Free tier + Cloudflare R2** — both require no credit card.

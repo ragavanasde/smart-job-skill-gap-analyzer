@@ -1,14 +1,18 @@
 [build]
 # Railway builds the backend using the root Dockerfile.
-# No Nixpacks — Docker gives reproducible production builds.
 builder = "dockerfile"
 dockerfilePath = "Dockerfile"
 
 [deploy]
-# R14_AUTO_MIGRATE=true triggers deploy_bootstrap (idempotent migration runner)
-# inside the entrypoint before uvicorn starts. Safe on every deploy.
 startCommand = "/usr/local/bin/backend-entrypoint"
 healthcheckPath = "/ready"
 healthcheckTimeout = 60
 restartPolicyType = "on_failure"
 restartPolicyMaxRetries = 3
+
+# Mount a Railway Volume at /data/resumes for persistent resume storage.
+# Set RESUME_LOCAL_STORAGE_ROOT=/data/resumes in Railway Variables.
+# Volume must be created in Railway dashboard: Settings → Volumes → Add Volume
+# Mount path: /data/resumes  Size: 1 GB (free tier allows 500 MB on Free plan)
+[[volumes]]
+mountPath = "/data/resumes"
