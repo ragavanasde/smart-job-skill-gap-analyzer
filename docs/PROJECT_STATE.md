@@ -1,6 +1,34 @@
 # Project State
 
-## SessionLocal remediation and CI scanner checkpoint (2026-12-26)
+## E4 Oracle Cloud deployment foundation (2026-12-26)
+
+Oracle Cloud Free Tier deployment stack created under `deploy/oracle/`:
+
+| File | Purpose |
+|---|---|
+| `docker-compose.oracle.yml` | Full production stack: PostgreSQL 15, API, frontend, nginx, Certbot |
+| `nginx/nginx.conf` | Rate limiting, real-IP, gzip, Oracle A1 tuned |
+| `nginx/conf.d/sjsg.conf` | TLS termination, security headers, API/frontend routing |
+| `.env.oracle.example` | Complete environment template with generation commands |
+| `scripts/backup.sh` | Daily pg_dump → Oracle Object Storage cron backup |
+| `scripts/restore.sh` | Explicit-confirmation disaster recovery restore |
+| `ORACLE_DEPLOY_RUNBOOK.md` | 10-stage step-by-step runbook, checklist |
+
+`frontend/Dockerfile` updated to accept `VITE_API_URL` as build arg.
+`.gitignore` updated to exclude `.env.oracle` files.
+`app/` compilation PASS. Migration hashes 22/22 PASS.
+
+**Always Free resources used:** A1 VM (4 OCPU/24 GB), 200 GB boot volume,
+Object Storage 20 GB, 10 TB/month egress. Cost: $0.
+
+**E4 owner actions remaining:**
+1. Create OCI account + VM (Stage 1–3 of runbook)
+2. Create Object Storage bucket + Customer Secret Keys (Stage 4)
+3. Fill `.env.oracle` with generated secrets (Stage 5)
+4. Build images + issue TLS cert + start stack (Stage 6)
+5. Verify `/ready`, headers, backup (Stage 7–8)
+
+
 
 Three direct `SessionLocal()` connection-lifecycle defects in original
 pre-R12 code are now corrected:

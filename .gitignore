@@ -1,6 +1,9 @@
 **/.env
 **/.env.*
 !**/.env.example
+# Oracle deployment secrets — never commit
+deploy/oracle/.env.oracle
+deploy/**/.env.oracle
 *.key
 *.pem
 *.p12
