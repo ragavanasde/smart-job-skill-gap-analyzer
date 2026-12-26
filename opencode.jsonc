@@ -1,0 +1,26 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp"
+      }
+    }
+  },
+  "permissions": [
+    { "action": "read", "resource": "*.env", "effect": "ask" },
+    { "action": "edit", "resource": "migrations/*", "effect": "ask" },
+    { "action": "edit", "resource": "requirements.txt", "effect": "ask" },
+    { "action": "edit", "resource": "frontend/package-lock.json", "effect": "ask" },
+    { "action": "edit", "resource": "scripts/security_scanner_requirements.txt", "effect": "ask" },
+    { "action": "shell", "resource": "*pip install*", "effect": "ask" },
+    { "action": "shell", "resource": "*npm install*", "effect": "ask" },
+    { "action": "shell", "resource": "*docker compose*", "effect": "ask" },
+    { "action": "shell", "resource": "*test-all*", "effect": "ask" },
+    { "action": "shell", "resource": "*acceptance*", "effect": "ask" },
+    { "action": "shell", "resource": "git push *", "effect": "deny" },
+    { "action": "shell", "resource": "git reset --hard*", "effect": "deny" },
+    { "action": "shell", "resource": "git clean*", "effect": "deny" }
+  ]
+}
