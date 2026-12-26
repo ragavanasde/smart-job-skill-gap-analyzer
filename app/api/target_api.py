@@ -5,7 +5,7 @@ from app.core.security import require_roles
 from app.db.database import get_db
 from app.models.user import Role, User
 from app.schemas.roadmap import RoadmapResponse
-from app.schemas.target import CompanyRoleTargetRequest, CustomTargetRequest, TargetResponse
+from app.schemas.target import CatalogOccupationTargetRequest, CompanyRoleTargetRequest, CustomTargetRequest, TargetResponse
 from app.services.target_service import TargetService
 from app.services.company_intelligence_service import company_intelligence_service
 
@@ -59,6 +59,15 @@ def set_custom_target(
 @router.post("/company-role", response_model=TargetResponse)
 def set_company_role_target(payload: CompanyRoleTargetRequest, user: User = Depends(require_roles(Role.USER)), db: Session = Depends(get_db)):
     return TargetService(db).set_company_role(user.id, payload.company_id, payload.role_id)
+
+
+@router.post("/catalog-occupation", response_model=TargetResponse)
+def set_catalog_occupation_target(
+    payload: CatalogOccupationTargetRequest,
+    user: User = Depends(require_roles(Role.USER)),
+    db: Session = Depends(get_db),
+):
+    return TargetService(db).set_catalog_occupation(user.id, payload.occupation_key)
 
 
 @router.post("/active/generate-roadmap", response_model=RoadmapResponse)

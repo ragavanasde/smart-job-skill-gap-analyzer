@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Index, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.database import Base
@@ -8,6 +8,9 @@ from app.db.database import Base
 
 class Company(Base):
     __tablename__ = "companies"
+    __table_args__ = (
+        CheckConstraint("btrim(name) <> ''", name="ck_r64_companies_name_nonblank"),
+    )
 
     id: Mapped[int] = mapped_column(
         Integer,
@@ -79,3 +82,10 @@ class Company(Base):
     data_source_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     verification_status: Mapped[str] = mapped_column(String(30), default="Unverified")
+
+
+Index(
+    "uq_companies_normalized_name",
+    func.lower(func.btrim(Company.name)),
+    unique=True,
+)

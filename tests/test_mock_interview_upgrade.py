@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.core.security import create_token
+from tests.session_helpers import create_access_token
 from app.db.database import engine
 from app.main import app
 from app.models.content import InterviewQuestion
@@ -11,6 +12,7 @@ from app.models.mock_interview import MockInterview, MockInterviewQuestion
 from app.models.user import Role, User
 from app.models.user_target import TargetSourceType, UserTarget
 from app.services.mock_interview_service import MockInterviewService
+from tests.synthetic_identity import SYNTHETIC_PASSWORD_HASH
 
 
 def _question(question_id: int, skill: str, difficulty: str = "medium", category: str = "Technical") -> InterviewQuestion:
@@ -61,9 +63,12 @@ def test_start_interview_api_preserves_fk_safe_snapshots_and_authentication():
     with Session(engine) as db:
         old = db.query(User).filter_by(email=email).first()
         if old:
+            from tests.session_helpers import remove_default_r13_subject_states
+
+            remove_default_r13_subject_states(db.connection(), [old.id])
             db.delete(old)
             db.commit()
-        user = User(full_name="Mock Upgrade User", email=email, password_hash="unused", role=Role.USER, is_active=True)
+        user = User(full_name="Mock Upgrade User", email=email, password_hash=SYNTHETIC_PASSWORD_HASH, role=Role.USER, is_active=True)
         db.add(user)
         db.flush()
         target = UserTarget(user_id=user.id, source_type=TargetSourceType.CUSTOM, company="Example", role_title="Backend Developer", match_percentage=50, matched_skills=["Python"], missing_skills=["Docker", "PostgreSQL"], is_active=True)
@@ -71,7 +76,7 @@ def test_start_interview_api_preserves_fk_safe_snapshots_and_authentication():
         db.commit()
         user_id = user.id
 
-    token = create_token(user_id, "access", timedelta(minutes=5))
+    token = create_access_token(user_id)
     with TestClient(app) as client:
         assert client.post("/interviews/start", json={"interview_type": "technical", "experience_level": "fresher"}).status_code == 401
         invalid = client.post("/interviews/start", json={"interview_type": "invalid", "experience_level": "fresher"}, headers={"Authorization": f"Bearer {token}"})
@@ -90,6 +95,9 @@ def test_start_interview_api_preserves_fk_safe_snapshots_and_authentication():
         assert snapshots
         assert all(row.source_question_id is None for row in snapshots)
         assert any(row.skill in {"Docker", "PostgreSQL", "Python", "FastAPI", "SQL"} for row in snapshots)
+        from tests.session_helpers import remove_default_r13_subject_states
+
+        remove_default_r13_subject_states(db.connection(), [user_id])
         db.delete(db.get(User, user_id))
         db.commit()
 
@@ -99,14 +107,17 @@ def test_start_interview_returns_clear_error_without_active_target():
     with Session(engine) as db:
         old = db.query(User).filter_by(email=email).first()
         if old:
+            from tests.session_helpers import remove_default_r13_subject_states
+
+            remove_default_r13_subject_states(db.connection(), [old.id])
             db.delete(old)
             db.commit()
-        user = User(full_name="No Target User", email=email, password_hash="unused", role=Role.USER, is_active=True)
+        user = User(full_name="No Target User", email=email, password_hash=SYNTHETIC_PASSWORD_HASH, role=Role.USER, is_active=True)
         db.add(user)
         db.commit()
         user_id = user.id
 
-    token = create_token(user_id, "access", timedelta(minutes=5))
+    token = create_access_token(user_id)
     with TestClient(app) as client:
         response = client.post("/interviews/start", json={"interview_type": "technical", "experience_level": "fresher"}, headers={"Authorization": f"Bearer {token}"})
 
@@ -114,20 +125,23 @@ def test_start_interview_returns_clear_error_without_active_target():
     assert response.json()["detail"] == "Please select an active target job before starting a mock interview."
 
     with Session(engine) as db:
+        from tests.session_helpers import remove_default_r13_subject_states
+
+        remove_default_r13_subject_states(db.connection(), [user_id])
         db.delete(db.get(User, user_id))
         db.commit()
 
 
 def test_answer_complete_history_and_ownership_are_preserved():
     with Session(engine) as db:
-        user = User(full_name="Interview Flow User", email="interview-flow@example.test", password_hash="unused", role=Role.USER, is_active=True)
-        other = User(full_name="Other User", email="interview-other@example.test", password_hash="unused", role=Role.USER, is_active=True)
+        user = User(full_name="Interview Flow User", email="interview-flow@example.test", password_hash=SYNTHETIC_PASSWORD_HASH, role=Role.USER, is_active=True)
+        other = User(full_name="Other User", email="interview-other@example.test", password_hash=SYNTHETIC_PASSWORD_HASH, role=Role.USER, is_active=True)
         db.add_all([user, other]); db.flush()
         db.add(UserTarget(user_id=user.id, source_type=TargetSourceType.CUSTOM, company="Example", role_title="Backend Developer", matched_skills=["Python"], missing_skills=["Docker"], is_active=True))
         db.commit(); user_id, other_id = user.id, other.id
 
-    token = create_token(user_id, "access", timedelta(minutes=5))
-    other_token = create_token(other_id, "access", timedelta(minutes=5))
+    token = create_access_token(user_id)
+    other_token = create_access_token(other_id)
     with TestClient(app) as client:
         started = client.post("/interviews/start", json={"interview_type": "technical", "experience_level": "fresher"}, headers={"Authorization": f"Bearer {token}"})
         assert started.status_code == 200
@@ -142,4 +156,7 @@ def test_answer_complete_history_and_ownership_are_preserved():
         assert client.get(f"/interviews/{interview['id']}", headers={"Authorization": f"Bearer {other_token}"}).status_code == 404
 
     with Session(engine) as db:
+        from tests.session_helpers import remove_default_r13_subject_states
+
+        remove_default_r13_subject_states(db.connection(), [user_id, other_id])
         db.delete(db.get(User, user_id)); db.delete(db.get(User, other_id)); db.commit()

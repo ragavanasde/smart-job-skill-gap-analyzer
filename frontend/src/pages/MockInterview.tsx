@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link as RouterLink, useSearchParams } from "react-router-dom";
 import axios from "axios";
-import { Alert, Button, Card, CardContent, Chip, CircularProgress, Container, MenuItem, Paper, Select, Stack, Step, StepLabel, Stepper, Tab, Tabs, TextField, Typography } from "@mui/material";
+import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Container, FormControl, InputLabel, MenuItem, Paper, Select, Stack, Step, StepLabel, Stepper, Tab, Tabs, TextField, Typography } from "@mui/material";
 import { answerInterviewQuestion, completeInterview, getInterviewHistory, startInterview, type MockInterview as Interview } from "../api/mockInterviewApi";
 import { getActiveTarget } from "../api/targetApi";
 import type { ActiveTarget } from "../types/target";
@@ -71,21 +71,27 @@ export default function MockInterview() {
     <Typography color="text.secondary" sx={{ mb: 2 }}>Questions use the active Target Job and verified question bank. Coding problems open in the dedicated practice IDE.</Typography>
     {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
     {loading && <Alert severity="info" sx={{ mb: 2 }}>Loading interview...</Alert>}
-    <Tabs value={tab} onChange={(_, value) => setTab(value)} sx={{ mb: 3 }}><Tab label="Mock Interview" /><Tab label="History" /></Tabs>
-    {tab === 0 && <Stack spacing={3}>
+    <Tabs value={tab} onChange={(_, value) => setTab(value)} sx={{ mb: 3 }} aria-label="Mock interview views" variant="scrollable" allowScrollButtonsMobile><Tab label="Mock Interview" id="interview-tab-practice" aria-controls="interview-panel-practice" /><Tab label="History" id="interview-tab-history" aria-controls="interview-panel-history" /></Tabs>
+    {tab === 0 && <Stack spacing={3} id="interview-panel-practice" role="tabpanel" aria-labelledby="interview-tab-practice">
       <Paper sx={{ p: 3 }}>
         <Stack spacing={2}>
           <Typography variant="subtitle1" fontWeight={700}>Target: {activeTarget ? `${activeTarget.role_title} at ${activeTarget.company}` : "No active target selected"}</Typography>
           <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-            <Select value={type} onChange={event => setType(event.target.value)}>{types.map(item => <MenuItem key={item} value={item}>{item.replace("-", " ")}</MenuItem>)}</Select>
-            <Select value={level} onChange={event => setLevel(event.target.value)}>
-              <MenuItem value="fresher">Fresher</MenuItem>
-              <MenuItem value="entry">Entry level</MenuItem>
-              <MenuItem value="intermediate">Intermediate</MenuItem>
-              <MenuItem value="advanced">Advanced</MenuItem>
-              <MenuItem value="mid">Mid level</MenuItem>
-              <MenuItem value="senior">Senior level</MenuItem>
-            </Select>
+            <FormControl sx={{ minWidth: 180 }}>
+              <InputLabel id="interview-type-label">Interview type</InputLabel>
+              <Select labelId="interview-type-label" label="Interview type" value={type} onChange={event => setType(event.target.value)}>{types.map(item => <MenuItem key={item} value={item}>{item.replace("-", " ")}</MenuItem>)}</Select>
+            </FormControl>
+            <FormControl sx={{ minWidth: 180 }}>
+              <InputLabel id="experience-level-label">Experience level</InputLabel>
+              <Select labelId="experience-level-label" label="Experience level" value={level} onChange={event => setLevel(event.target.value)}>
+                <MenuItem value="fresher">Fresher</MenuItem>
+                <MenuItem value="entry">Entry level</MenuItem>
+                <MenuItem value="intermediate">Intermediate</MenuItem>
+                <MenuItem value="advanced">Advanced</MenuItem>
+                <MenuItem value="mid">Mid level</MenuItem>
+                <MenuItem value="senior">Senior level</MenuItem>
+              </Select>
+            </FormControl>
             <Button variant="contained" onClick={() => void start()} disabled={loading}>{loading ? <CircularProgress size={20} /> : "Start Interview"}</Button>
             <Button component={RouterLink} to="/coding-practice" variant="outlined">Open Coding Practice</Button>
           </Stack>
@@ -122,6 +128,29 @@ export default function MockInterview() {
         </Alert>}
       </Paper>}
     </Stack>}
-    {tab === 1 && <Stack spacing={2}>{history.map(item => <Card key={item.id}><CardContent><Typography variant="h6">{item.company_name || "Company not specified"} - {item.role_title || "Role not specified"}</Typography><Typography color="text.secondary">{item.interview_type} - {item.status} - {item.overall_score == null ? "Score not available" : `${item.overall_score}/100`}</Typography></CardContent></Card>)}{!history.length && <Alert severity="info">No mock interviews completed yet. Start with the interview tab.</Alert>}</Stack>}
+    {tab === 1 && <Stack spacing={2} id="interview-panel-history" role="tabpanel" aria-labelledby="interview-tab-history">
+      {history.filter(item => item.overall_score != null).length >= 2 && (
+        <Paper sx={{ p: 3 }}>
+          <Typography variant="h6" gutterBottom>Score Trend</Typography>
+          <Box sx={{ display: "flex", alignItems: "flex-end", gap: 1, height: 80, mt: 1 }}>
+            {history.filter(item => item.overall_score != null).slice(-10).map((item, i, arr) => {
+              const score: number = item.overall_score;
+              const prev: number | null = i > 0 ? arr[i - 1].overall_score : null;
+              const improved = prev != null && score > prev;
+              const declined = prev != null && score < prev;
+              return (
+                <Box key={item.id} sx={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 0.5 }}>
+                  <Typography variant="caption" color={improved ? "success.main" : declined ? "error.main" : "text.secondary"} fontWeight={700}>{score}% · {prev == null ? "first score" : improved ? `improved by ${score - prev}` : declined ? `declined by ${prev - score}` : "unchanged"}</Typography>
+                  <Box aria-hidden="true" sx={{ width: "100%", height: `${score}%`, bgcolor: improved ? "success.main" : declined ? "error.main" : "primary.main", borderRadius: 1, minHeight: 4 }} />
+                  <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.6rem" }}>{item.interview_type?.slice(0, 4)}</Typography>
+                </Box>
+              );
+            })}
+          </Box>
+          <Typography variant="caption" color="text.secondary">Last {Math.min(history.filter(i => i.overall_score != null).length, 10)} scored interviews. Every score labels its direction; color is supplementary.</Typography>
+        </Paper>
+      )}
+      {history.map(item => <Card key={item.id}><CardContent><Typography variant="h6">{item.company_name || "Company not specified"} - {item.role_title || "Role not specified"}</Typography><Typography color="text.secondary">{item.interview_type} - {item.status} - {item.overall_score == null ? "Score not available" : `${item.overall_score}/100`}</Typography></CardContent></Card>)}{!history.length && <Alert severity="info">No mock interviews completed yet. Start with the interview tab.</Alert>}
+    </Stack>}
   </Container>;
 }

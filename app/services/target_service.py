@@ -1,6 +1,7 @@
 """Orchestrate active career targets for scraped jobs and custom JDs."""
 
 from fastapi import HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.career_gps import CareerGoal
@@ -9,14 +10,17 @@ from app.models.company import Company
 from app.models.company_intelligence import CompanyRole
 from app.models.resume_history import ResumeHistory
 from app.models.user_target import TargetSourceType, UserTarget
+from app.models.user import User
 from app.schemas.roadmap import RoadmapResponse
 from app.schemas.target import CustomTargetRequest, TargetResponse
 from app.services.job_match_service import JobMatchService
 from app.services.roadmap_service import roadmap_service
 from app.services.skill_gap_service import skill_gap_service
 from app.models.content import CodingQuestion, InterviewQuestion, LearningResource
+from app.models.catalog import CatalogOccupation
 from app.models.job import JobStatus
 from app.services.mock_interview_service import MockInterviewService
+from app.services.job_visibility_service import candidate_visible_jobs
 
 
 class TargetService:
@@ -30,7 +34,7 @@ class TargetService:
 
     def set_from_job(self, user_id: int, job_id: int) -> TargetResponse:
         job = (
-            self.db.query(Job)
+            candidate_visible_jobs(self.db.query(Job))
             .filter(Job.id == job_id, Job.status == JobStatus.ACTIVE)
             .first()
         )
@@ -105,6 +109,52 @@ class TargetService:
         self.db.commit(); self.db.refresh(target)
         return self._to_response(target, match)
 
+    def set_catalog_occupation(self, user_id: int, occupation_key: str) -> TargetResponse:
+        occupation = (
+            self.db.query(CatalogOccupation)
+            .filter_by(occupation_key=occupation_key.strip(), lifecycle_status="ACTIVE")
+            .one_or_none()
+        )
+        if occupation is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Catalog occupation not found")
+        links = [
+            link for link in occupation.skill_links
+            if link.skill.lifecycle_status == "ACTIVE"
+        ]
+        if not links:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This catalog occupation has no source-backed skill requirements",
+            )
+        links.sort(key=lambda link: (link.relation_type, link.skill.normalized_label, link.skill.id))
+        skill_labels = [link.skill.preferred_label for link in links]
+        description = "Source-backed catalog requirements: " + ", ".join(skill_labels)
+        if len(description) > 50_000:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Catalog occupation requirements exceed the bounded target size")
+        resume_skills = self._require_resume_skills(user_id)
+        match = self.match_service.match_text(
+            resume_skills,
+            description,
+            company="Occupational catalog",
+            role=occupation.preferred_label,
+        )
+        target = self._replace_active(
+            user_id=user_id,
+            source_type=TargetSourceType.CUSTOM,
+            job_id=None,
+            company="Occupational catalog",
+            role_title=occupation.preferred_label,
+            location=None,
+            job_description=description,
+            match_percentage=match["match_percentage"],
+            matched_skills=match["matched_skills"],
+            missing_skills=match["missing_skills"],
+        )
+        self._sync_career_goals(user_id, company="Occupational catalog", role=occupation.preferred_label, experience="fresher")
+        self.db.commit()
+        self.db.refresh(target)
+        return self._to_response(target, match)
+
     def generate_roadmap(self, user_id: int) -> RoadmapResponse:
         target = self._active_row(user_id)
         if target is None:
@@ -127,6 +177,7 @@ class TargetService:
         return roadmap
 
     def clear_active(self, user_id: int) -> None:
+        self._lock_owner(user_id)
         for row in self.db.query(UserTarget).filter_by(user_id=user_id, is_active=True).all():
             row.is_active = False
         self.db.commit()
@@ -135,18 +186,20 @@ class TargetService:
         target = self._active_row(user_id)
         if target is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No active target selected.")
-        resume = self.db.query(ResumeHistory).filter_by(user_id=user_id).order_by(ResumeHistory.uploaded_at.desc()).first()
+        resume = self.db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id, ResumeHistory.available()).order_by(ResumeHistory.uploaded_at.desc()).first()
         resume_skills = [item.strip() for item in (resume.extracted_skills if resume else "").split(",") if item.strip()]
         target_skills = skill_gap_service.extract_target_skills(target.role_title, target.job_description)
         target_skills = skill_gap_service.normalize_skills(target_skills + list(target.matched_skills or []) + list(target.missing_skills or []))
         market_counts = {}
-        for job in self.db.query(Job).filter(Job.status == JobStatus.ACTIVE).all():
+        for job in candidate_visible_jobs(self.db.query(Job)).filter(
+            Job.status == JobStatus.ACTIVE
+        ).all():
             for skill in skill_gap_service.extract_target_skills(job.title, job.description):
                 key = skill_gap_service._key(skill)
                 market_counts[key] = market_counts.get(key, 0) + 1
         analysis = skill_gap_service.analyze(resume_skills, target_skills, role=target.role_title, job_description=target.job_description, market_counts=market_counts)
         missing_keys = {skill_gap_service._key(item) for item in analysis["missing_skills"]}
-        learning = [{"title": item.title, "skill": item.skill, "reason": f"{item.skill} is a skill gap for this target."} for item in self.db.query(LearningResource).filter(LearningResource.active.is_(True), LearningResource.verified.is_(True)).all() if skill_gap_service._key(item.skill) in missing_keys][:8]
+        learning = [{"title": item.title, "skill": item.skill, "reason": f"{item.skill} is a skill gap for this target."} for item in self.db.query(LearningResource).filter(LearningResource.active.is_(True), LearningResource.verified.is_(True), LearningResource.review_status == "APPROVED", LearningResource.canonical_url.is_not(None)).all() if skill_gap_service._key(item.skill) in missing_keys][:8]
         coding = []
         for item in self.db.query(CodingQuestion).filter(CodingQuestion.active.is_(True), CodingQuestion.verified.is_(True)).order_by(CodingQuestion.id).all():
             values = {skill_gap_service._key(value) for value in [item.topic, *(item.skills or []), item.title]}
@@ -175,7 +228,7 @@ class TargetService:
     def _require_resume_skills(self, user_id: int) -> list[str]:
         resume = (
             self.db.query(ResumeHistory)
-            .filter_by(user_id=user_id)
+            .filter(ResumeHistory.user_id == user_id, ResumeHistory.available())
             .order_by(ResumeHistory.uploaded_at.desc())
             .first()
         )
@@ -200,6 +253,7 @@ class TargetService:
         matched_skills: list[str],
         missing_skills: list[str],
     ) -> UserTarget:
+        self._lock_owner(user_id)
         for row in self.db.query(UserTarget).filter_by(user_id=user_id, is_active=True).all():
             row.is_active = False
 
@@ -218,8 +272,31 @@ class TargetService:
             is_active=True,
         )
         self.db.add(target)
-        self.db.flush()
+        try:
+            self.db.flush()
+        except IntegrityError as exc:
+            self.db.rollback()
+            constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            if constraint == "uq_user_targets_one_active":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Active target changed concurrently. Retry the request.",
+                ) from exc
+            raise
         return target
+
+    def _lock_owner(self, user_id: int) -> None:
+        owner_id = (
+            self.db.query(User.id)
+            .filter(User.id == user_id)
+            .with_for_update()
+            .scalar()
+        )
+        if owner_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="User not found",
+            )
 
     def _sync_career_goals(self, user_id: int, *, company: str, role: str, experience: str = "fresher") -> None:
         for key, value in (("target_company", company), ("goal_role", role), ("experience_level", experience)):

@@ -1,8 +1,8 @@
-from sqlalchemy import case, func, or_
+from sqlalchemy import and_, case, exists, func, or_
 from sqlalchemy.orm import Session
 
 from app.models.company import Company
-from app.models.job import Job, JobStatus
+from app.models.job import Job, JobSource, JobSourceRecord, JobStatus
 from app.models.company_intelligence import (
     CompanyInsight, CompanyInterviewQuestion, CompanyLocation, CompanyPreparation, CompanyResource, CompanyRole,
     CompanySelectionProcess, CompanySkill, StartupInformation, StartupRole,
@@ -11,6 +11,22 @@ from app.models.resume_history import ResumeHistory
 from app.models.user_target import UserTarget
 from app.models.career_gps import CareerGoal
 from app.jobs.job_skill_extractor import JobSkillExtractor
+from app.services.job_visibility_service import candidate_job_visibility_condition
+
+
+PUBLIC_COMPANY_FIELDS = (
+    "id", "name", "career_url", "is_active", "platform", "logo_url",
+    "industry", "headquarters", "country", "founded_year", "company_size",
+    "website_url", "public_email", "linkedin_url", "description", "tech_stack",
+    "hiring_status", "internship_available", "freshers_hiring", "office_locations",
+    "products", "business_domains", "remote_policy", "culture_summary",
+    "data_source_url", "last_verified_at", "verification_status",
+)
+
+
+def public_company_record(company: Company) -> dict:
+    """Serialize reviewed public fields without ingestion credentials/metadata."""
+    return {field: getattr(company, field) for field in PUBLIC_COMPANY_FIELDS}
 
 
 class CompanyIntelligenceService:
@@ -51,7 +67,7 @@ class CompanyIntelligenceService:
         questions = db.query(CompanyInterviewQuestion).filter(CompanyInterviewQuestion.company_role_id == role_id_value).all() if role_id_value else []
         resources = db.query(CompanyResource).filter(CompanyResource.company_role_id == role_id_value).all() if role_id_value else []
         return {
-            "company": {column.name: getattr(company, column.name) for column in Company.__table__.columns},
+            "company": public_company_record(company),
             "role": {"id": role.id, "title": role.title, "description": role.description, "required_skills": role.required_skills, "is_open": role.is_open} if role else None,
             "available_roles": [{"id": item.id, "title": item.title, "is_open": item.is_open} for item in roles],
             "selection_process": [{column.name: getattr(item, column.name) for column in CompanySelectionProcess.__table__.columns} for item in selection],
@@ -96,7 +112,7 @@ class CompanyIntelligenceService:
 
     def _preparation_payload(self, db: Session, target, experience_level: str, role: CompanyRole | None, has_job_description: bool = False) -> dict:
         company = db.get(Company, target.company_id) if target.company_id else None
-        resume = db.query(ResumeHistory).filter_by(user_id=target.user_id).order_by(ResumeHistory.uploaded_at.desc()).first()
+        resume = db.query(ResumeHistory).filter(ResumeHistory.user_id == target.user_id, ResumeHistory.available()).order_by(ResumeHistory.uploaded_at.desc()).first()
         resume_skills = {self._normalized(item) for item in (resume.extracted_skills.split(",") if resume and resume.extracted_skills else []) if item.strip()}
         role_skills = self._split_topics(role.required_skills if role else None)
         job_skills = JobSkillExtractor().extract_skills(target.job_description or "") if target.job_description else []
@@ -146,7 +162,7 @@ class CompanyIntelligenceService:
         roles = db.query(CompanyRole).filter_by(company_id=company_id).all()
         counts = self._company_job_counts(db, [company])
         return {
-            **{column.name: getattr(company, column.name) for column in Company.__table__.columns},
+            **public_company_record(company),
             **self._company_payload(company, counts.get(self._normalized(company.name))),
             "skills": [{"skill": item.skill, "importance": item.importance} for item in db.query(CompanySkill).filter_by(company_id=company_id).all()],
             "roles": [{"id": role.id, "title": role.title, "description": role.description, "is_open": role.is_open} for role in roles],
@@ -159,11 +175,31 @@ class CompanyIntelligenceService:
         if not names:
             return {}
         normalized_company = func.lower(func.trim(Job.company))
+        employer_owned = exists().where(
+            and_(
+                JobSourceRecord.job_id == Job.id,
+                JobSourceRecord.source_id == JobSource.id,
+                JobSource.source_key == "employer_portal",
+            )
+        )
         rows = db.query(
             normalized_company,
             func.count(Job.id),
-            func.sum(case((Job.status == JobStatus.ACTIVE, 1), else_=0)),
-        ).filter(normalized_company.in_(names)).group_by(normalized_company).all()
+            func.sum(
+                case(
+                    (
+                        and_(
+                            Job.status == JobStatus.ACTIVE,
+                            candidate_job_visibility_condition(),
+                        ),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ),
+        ).filter(
+            normalized_company.in_(names), ~employer_owned
+        ).group_by(normalized_company).all()
         return {name: (int(total), int(active or 0)) for name, total, active in rows}
 
     @staticmethod
@@ -276,11 +312,31 @@ class CompanyIntelligenceService:
         if not names:
             return {}
         normalized_company = func.lower(func.trim(Job.company))
+        employer_owned = exists().where(
+            and_(
+                JobSourceRecord.job_id == Job.id,
+                JobSourceRecord.source_id == JobSource.id,
+                JobSource.source_key == "employer_portal",
+            )
+        )
         rows = db.query(
             normalized_company,
             func.count(Job.id),
-            func.sum(case((Job.status == JobStatus.ACTIVE, 1), else_=0)),
-        ).filter(normalized_company.in_(names)).group_by(normalized_company).all()
+            func.sum(
+                case(
+                    (
+                        and_(
+                            Job.status == JobStatus.ACTIVE,
+                            candidate_job_visibility_condition(),
+                        ),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ),
+        ).filter(
+            normalized_company.in_(names), ~employer_owned
+        ).group_by(normalized_company).all()
         return {name: (int(total), int(active or 0)) for name, total, active in rows}
 
     def _startup_payload(self, startup: StartupInformation, job_counts: tuple[int, int] | None):
@@ -288,7 +344,8 @@ class CompanyIntelligenceService:
         # A stored zero is not evidence of zero jobs. Use it only when the
         # existing jobs table contains a matching company or a positive value
         # was explicitly supplied by a trusted import.
-        open_roles = active_jobs if total_jobs else (startup.open_positions if startup.open_positions > 0 else None)
+        stored_open_positions = startup.open_positions or 0
+        open_roles = active_jobs if total_jobs else (stored_open_positions if stored_open_positions > 0 else None)
         if active_jobs > 0:
             hiring_status = "Hiring"
         elif total_jobs > 0:

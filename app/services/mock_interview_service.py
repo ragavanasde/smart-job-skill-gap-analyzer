@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import random
 import re
 
@@ -11,6 +11,7 @@ from app.models.company_intelligence import CompanyInterviewQuestion
 from app.models.mock_interview import AssessmentAttempt, CodingAssessment, MockInterview, MockInterviewQuestion
 from app.models.resume_history import ResumeHistory
 from app.models.user_target import UserTarget
+from app.services.llm_scoring_service import llm_scoring_service
 
 
 INTERVIEW_TYPES = {"technical", "hr", "behavioral", "situational", "communication", "system-design", "frontend", "backend", "database", "cloud"}
@@ -45,7 +46,18 @@ class MockInterviewService:
 
         company_id = payload.company_id or (target.company_id if target else None)
         role_id = payload.company_role_id or (target.company_role_id if target else None)
-        role = db.query(CompanyRole).filter_by(id=role_id).first() if role_id else None
+        role = None
+        if role_id is not None:
+            role = (
+                db.query(CompanyRole)
+                .filter_by(id=role_id, company_id=company_id)
+                .first()
+            )
+            if role is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Company role not found.",
+                )
         category_names = TYPE_CATEGORIES.get(interview_type, set())
         all_rows = db.query(InterviewQuestion).filter(InterviewQuestion.active.is_(True), InterviewQuestion.verified.is_(True)).order_by(InterviewQuestion.id).all()
         if not all_rows:
@@ -85,8 +97,7 @@ class MockInterviewService:
         question = db.query(MockInterviewQuestion).filter_by(id=question_id, interview_id=interview_id).first()
         if not question: raise HTTPException(status_code=404, detail="Interview question not found.")
         question.answer = answer.strip()
-        question.score = self._answer_score(answer, question.question)
-        question.feedback = self._answer_feedback(question.score, question.question)
+        question.score, question.feedback = llm_scoring_service.score_answer(question.question, answer)
         db.commit()
         return self.get_interview(db, user_id, interview_id)
 
@@ -95,7 +106,12 @@ class MockInterviewService:
         questions = db.query(MockInterviewQuestion).filter_by(interview_id=interview.id).all()
         answered = [row for row in questions if row.answer]
         if not answered: raise HTTPException(status_code=422, detail="Answer at least one question before completing the interview.")
-        average = round(sum(row.score if row.score is not None else self._answer_score(row.answer or "", row.question) for row in answered) / len(answered))
+        # Score any legacy answer that was saved before scoring was added.
+        # Keep the stored question score authoritative after it is present.
+        for row in answered:
+            if row.score is None:
+                row.score, row.feedback = llm_scoring_service.score_answer(row.question, row.answer or "")
+        average = round(sum(row.score or 0 for row in answered) / len(answered))
         communication = min(100, round(sum(len(row.answer or "") for row in answered) / len(answered) / 4))
         technical = round(sum(row.score or 0 for row in answered) / len(answered))
         interview.status = "completed"; interview.completed_at = datetime.now(UTC); interview.overall_score = average; interview.technical_score = technical; interview.communication_score = communication; interview.problem_solving_score = technical; interview.confidence_score = communication; interview.hr_score = communication
@@ -127,18 +143,93 @@ class MockInterviewService:
         available = [row for row in db.query(CodingQuestion).filter(CodingQuestion.difficulty == assessment.difficulty, CodingQuestion.active.is_(True), CodingQuestion.verified.is_(True)).order_by(CodingQuestion.id).all() if row.description and row.input_format and row.output_format and row.constraints and row.examples and row.starter_code and row.function_signature][:assessment.question_count]
         if not available: raise HTTPException(status_code=422, detail="No verified coding questions are available.")
         target = db.query(UserTarget).filter_by(user_id=user_id, is_active=True).first()
-        attempt = AssessmentAttempt(user_id=user_id, assessment_id=assessment.id, company_id=target.company_id if target else None, company_role_id=target.company_role_id if target else None, answers={})
+        assignment = {
+            "version": 1,
+            "assigned_questions": [
+                {
+                    "id": row.id,
+                    "expected_answer_keywords": [
+                        str(keyword).casefold()
+                        for keyword in (row.expected_answer_keywords or [])
+                        if str(keyword).strip()
+                    ],
+                    "topic": row.topic,
+                }
+                for row in available
+            ],
+            "responses": None,
+        }
+        attempt = AssessmentAttempt(user_id=user_id, assessment_id=assessment.id, company_id=target.company_id if target else None, company_role_id=target.company_role_id if target else None, answers=assignment)
         db.add(attempt); db.commit(); db.refresh(attempt)
         return {"id": attempt.id, "assessment": {"id": assessment.id, "title": assessment.title, "difficulty": assessment.difficulty, "time_limit_minutes": assessment.time_limit_minutes, "pass_percentage": assessment.pass_percentage, "topics": assessment.topics}, "target": {"company": target.company if target else None, "role": target.role_title if target else None, "experience_level": "fresher"}, "questions": [{"id": row.id, "title": row.title, "description": row.description, "category": row.category, "topic": row.topic, "input_format": row.input_format, "output_format": row.output_format, "constraints": row.constraints, "examples": row.examples, "explanation": row.explanation, "expected_complexity": row.expected_complexity, "expected_space_complexity": row.expected_space_complexity, "tags": row.tags, "starter_code": row.starter_code, "function_signature": row.function_signature, "execution_mode": row.execution_mode, "test_cases": row.test_cases, "hints": row.hints, "source_type": row.source_type if row.source_type in {"COMPANY_SOURCED", "CURATED", "GENERATED_RECOMMENDATION"} else ("CURATED" if row.source == "Curated educational content" else "GENERATED_RECOMMENDATION")} for row in available]}
 
     def submit_assessment(self, db: Session, user_id: int, attempt_id: int, answers: dict[str, str]) -> dict:
-        attempt = db.query(AssessmentAttempt).filter_by(id=attempt_id, user_id=user_id).first()
+        attempt = db.query(AssessmentAttempt).filter_by(id=attempt_id, user_id=user_id).with_for_update().first()
         if not attempt: raise HTTPException(status_code=404, detail="Assessment attempt not found.")
         assessment = db.get(CodingAssessment, attempt.assessment_id)
-        questions = db.query(CodingQuestion).filter(CodingQuestion.id.in_([int(key) for key in answers if str(key).isdigit()])).all()
-        correct = sum(1 for question in questions if any(keyword in answers.get(str(question.id), "").casefold() for keyword in (question.expected_answer_keywords or [])))
-        total = len(questions); attempt.answers = answers; attempt.score = correct; attempt.percentage = round(correct / total * 100) if total else 0; attempt.passed = attempt.percentage >= assessment.pass_percentage; attempt.status = "completed"; attempt.completed_at = datetime.now(UTC); db.commit()
-        return {"attempt_id": attempt.id, "total_questions": total, "correct_answers": correct, "incorrect_answers": total - correct, "score": f"{correct} / {total}", "percentage": attempt.percentage, "passed": attempt.passed, "pass_percentage": assessment.pass_percentage, "topics": sorted({question.topic for question in questions}), "execution_mode": "safe-rubric", "passed_tests": correct, "failed_tests": total - correct}
+        if not assessment:
+            raise HTTPException(status_code=409, detail="Assessment definition is no longer available.")
+
+        assignment = attempt.answers if isinstance(attempt.answers, dict) else {}
+        assigned_questions = assignment.get("assigned_questions")
+        if assignment.get("version") != 1 or not isinstance(assigned_questions, list):
+            raise HTTPException(
+                status_code=409,
+                detail="This legacy attempt cannot be submitted safely. Start a new assessment.",
+            )
+        if attempt.status not in {"in_progress", "completed"}:
+            raise HTTPException(status_code=409, detail="Assessment attempt is not open for submission.")
+        now = datetime.now(UTC)
+        if attempt.status == "in_progress" and now > attempt.started_at + timedelta(minutes=assessment.time_limit_minutes):
+            attempt.status = "expired"
+            attempt.completed_at = now
+            db.commit()
+            raise HTTPException(status_code=409, detail="Assessment time limit has expired.")
+
+        assigned_ids = {str(item.get("id")) for item in assigned_questions if isinstance(item, dict)}
+        if len(assigned_ids) != len(assigned_questions) or len(answers) != len(assigned_ids):
+            raise HTTPException(status_code=422, detail="Submit answers for exactly the questions assigned to this attempt.")
+
+        normalized_answers: dict[str, str] = {}
+        for key, answer in answers.items():
+            key_text = str(key)
+            if not key_text.isdigit() or int(key_text) <= 0 or key_text != str(int(key_text)):
+                raise HTTPException(status_code=422, detail="Assessment answers contain an invalid question ID.")
+            if not isinstance(answer, str) or not answer.strip() or len(answer) > 10000:
+                raise HTTPException(status_code=422, detail="Each assigned question requires a valid answer.")
+            normalized_answers[key_text] = answer
+
+        if set(normalized_answers) != assigned_ids:
+            raise HTTPException(status_code=422, detail="Submit answers for exactly the questions assigned to this attempt.")
+
+        stored_responses = assignment.get("responses")
+        if attempt.status == "completed":
+            if stored_responses != normalized_answers:
+                raise HTTPException(status_code=409, detail="Assessment attempt has already been completed.")
+            return self._assessment_result(attempt, assessment, assigned_questions)
+
+        correct = 0
+        for question in assigned_questions:
+            keywords = question.get("expected_answer_keywords") or []
+            answer = normalized_answers[str(question["id"])].casefold()
+            if any(str(keyword).casefold() in answer for keyword in keywords):
+                correct += 1
+
+        total = len(assigned_questions)
+        attempt.answers = {**assignment, "responses": normalized_answers}
+        attempt.score = correct
+        attempt.percentage = round(correct / total * 100)
+        attempt.passed = attempt.percentage >= assessment.pass_percentage
+        attempt.status = "completed"
+        attempt.completed_at = now
+        db.commit()
+        return self._assessment_result(attempt, assessment, assigned_questions)
+
+    @staticmethod
+    def _assessment_result(attempt: AssessmentAttempt, assessment: CodingAssessment, assigned_questions: list[dict]) -> dict:
+        total = len(assigned_questions)
+        correct = attempt.score or 0
+        return {"attempt_id": attempt.id, "total_questions": total, "correct_answers": correct, "incorrect_answers": total - correct, "score": f"{correct} / {total}", "percentage": attempt.percentage, "passed": attempt.passed, "pass_percentage": assessment.pass_percentage, "topics": sorted({question.get("topic") for question in assigned_questions if question.get("topic")}), "execution_mode": "safe-rubric", "passed_tests": correct, "failed_tests": total - correct}
 
     def assessment_history(self, db: Session, user_id: int) -> list[dict]:
         rows = db.query(AssessmentAttempt).filter_by(user_id=user_id).order_by(AssessmentAttempt.started_at.desc()).limit(50).all()
@@ -282,7 +373,7 @@ class MockInterviewService:
 
     @staticmethod
     def _latest_resume_skills(db, user_id):
-        row = db.query(ResumeHistory).filter_by(user_id=user_id).order_by(ResumeHistory.uploaded_at.desc()).first()
+        row = db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id, ResumeHistory.available()).order_by(ResumeHistory.uploaded_at.desc()).first()
         if not row:
             return set()
         return {item.strip().casefold() for item in (row.extracted_skills or "").replace(";", ",").split(",") if item.strip()}

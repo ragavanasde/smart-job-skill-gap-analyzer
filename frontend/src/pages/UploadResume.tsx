@@ -9,6 +9,7 @@ import {
     Skeleton,
     Stack,
     Chip,
+    LinearProgress,
 } from "@mui/material";
 
 import FileUpload from "../components/FileUpload";
@@ -17,16 +18,19 @@ import { uploadResumeService } from "../services/resumeService";
 import type { ResumeResponse } from "../types/resume";
 import ATSReportPanel from "../components/ATSReportPanel";
 
+const TIER_CONFIG: Record<string, { color: string; bg: string; message: string }> = {
+    "Strong":             { color: "#1b5e20", bg: "#e8f5e9", message: "Great resume! Showing top matching jobs with a relaxed threshold." },
+    "Good":               { color: "#1565c0", bg: "#e3f2fd", message: "Solid resume. Showing well-matched jobs for your skill set." },
+    "Fair":               { color: "#e65100", bg: "#fff3e0", message: "Resume needs some work. Showing only strong job matches to keep results relevant." },
+    "Needs Improvement":  { color: "#b71c1c", bg: "#ffebee", message: "Improve your resume to unlock more job recommendations. Only the closest matches are shown." },
+};
+
 export default function UploadResume() {
 
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
-
     const [response, setResponse] = useState<ResumeResponse | null>(null);
-
     const [loading, setLoading] = useState(false);
-
     const [error, setError] = useState<string | null>(null);
-
     const [openSnackbar, setOpenSnackbar] = useState(false);
 
     const handleUpload = useCallback(async () => {
@@ -41,12 +45,9 @@ export default function UploadResume() {
         setError(null);
 
         try {
-
             const result = await uploadResumeService(selectedFile);
-
             setResponse(result);
             setOpenSnackbar(true);
-
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : "Upload failed. Check your connection and try again.");
             setOpenSnackbar(true);
@@ -55,6 +56,8 @@ export default function UploadResume() {
         }
 
     }, [selectedFile]);
+
+    const tierConfig = response?.ats_tier ? TIER_CONFIG[response.ats_tier] ?? TIER_CONFIG["Needs Improvement"] : null;
 
     return (
 
@@ -114,8 +117,55 @@ export default function UploadResume() {
                         )}
                     </Box>
 
+                    {/* ATS Score Banner */}
+                    {loading && !response && (
+                        <Skeleton variant="rounded" height={80} sx={{ mb: 2 }} />
+                    )}
+                    {response && tierConfig && (
+                        <Box sx={{ mb: 2, p: 2, borderRadius: 2, backgroundColor: tierConfig.bg, border: `1px solid ${tierConfig.color}` }}>
+                            <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 1 }}>
+                                <Box sx={{ flex: 1 }}>
+                                    <Typography variant="subtitle2" sx={{ color: tierConfig.color, fontWeight: 700 }}>
+                                        ATS Score: {response.ats_score}/100 — {response.ats_tier}
+                                    </Typography>
+                                    <Typography variant="caption" sx={{ color: tierConfig.color }}>
+                                        {tierConfig.message}
+                                    </Typography>
+                                </Box>
+                                <Typography variant="h4" sx={{ color: tierConfig.color, fontWeight: 800 }}>
+                                    {response.ats_score}
+                                </Typography>
+                            </Stack>
+                            <LinearProgress
+                                variant="determinate"
+                                value={response.ats_score ?? 0}
+                                sx={{
+                                    height: 8,
+                                    borderRadius: 4,
+                                    backgroundColor: "#e0e0e0",
+                                    "& .MuiLinearProgress-bar": { backgroundColor: tierConfig.color },
+                                }}
+                            />
+                        </Box>
+                    )}
+
                     <Box>
-                        <Typography variant="h6" gutterBottom>Recommended Jobs</Typography>
+                        <Typography variant="h6" gutterBottom>
+                            Recommended Jobs
+                            {response?.ats_tier && (
+                                <Chip
+                                    label={response.ats_tier}
+                                    size="small"
+                                    sx={{
+                                        ml: 1,
+                                        backgroundColor: tierConfig?.bg,
+                                        color: tierConfig?.color,
+                                        fontWeight: 600,
+                                        border: `1px solid ${tierConfig?.color}`,
+                                    }}
+                                />
+                            )}
+                        </Typography>
 
                         {loading && !response ? (
                             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
@@ -133,7 +183,9 @@ export default function UploadResume() {
                                         />
                                     ))
                                 ) : (
-                                    <Typography color="text.secondary">No recommended jobs yet.</Typography>
+                                    <Typography color="text.secondary">
+                                        {response ? "No jobs matched your resume at this score level. Improve your ATS score to see more recommendations." : "No recommended jobs yet."}
+                                    </Typography>
                                 )}
                             </Box>
                         )}

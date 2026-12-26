@@ -1,20 +1,77 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from collections import Counter
 
+import pytest
 from fastapi.testclient import TestClient
-from app.core.security import create_token
+from tests.session_helpers import create_access_token
 from app.db.database import SessionLocal
 from app.main import app
 from app.models.company import Company
-from app.models.user import User
+from app.models.user import Role, User
 from app.services.company_intelligence_service import CompanyIntelligenceService
+from tests.synthetic_identity import SYNTHETIC_PASSWORD_HASH
+
+
+@pytest.fixture(scope="module", autouse=True)
+def isolated_company_records():
+    """Create the records this module needs instead of relying on local data."""
+    with SessionLocal() as db:
+        user = User(
+            full_name="Company Quality User",
+            email="company-quality@example.test",
+            password_hash=SYNTHETIC_PASSWORD_HASH,
+            role=Role.USER,
+            is_active=True,
+        )
+        verified = Company(
+            name="Canonical",
+            greenhouse_token="phase-01-c-canonical",
+            career_url="https://canonical.example/careers",
+            is_active=False,
+            platform="test",
+            data_source_url="https://canonical.example/about",
+            last_verified_at=datetime.now(UTC),
+            verification_status="Verified",
+        )
+        unverified = Company(
+            name="Phase 01-C Unverified Company",
+            greenhouse_token="phase-01-c-unverified",
+            career_url="https://unverified.example/careers",
+            is_active=False,
+            platform="test",
+            verification_status="Unverified",
+        )
+        db.add_all([user, verified, unverified])
+        db.commit()
+
+    yield
+
+    with SessionLocal() as db:
+        db.query(Company).filter(
+            Company.greenhouse_token.in_(["phase-01-c-canonical", "phase-01-c-unverified"])
+        ).delete(synchronize_session=False)
+        from tests.session_helpers import remove_default_r13_subject_states
+
+        # ``Query`` exposes ``all``; ``scalars`` belongs to SQLAlchemy 2.x
+        # ``Result`` objects returned by ``Session.execute``.
+        user_ids = [
+            user_id
+            for (user_id,) in db.query(User.id)
+            .filter(User.email == "company-quality@example.test")
+            .all()
+        ]
+        remove_default_r13_subject_states(db.connection(), user_ids)
+        db.query(User).filter(User.email == "company-quality@example.test").delete(
+            synchronize_session=False
+        )
+        db.commit()
 
 
 def _user_headers() -> dict[str, str]:
     with SessionLocal() as db:
         user_id = db.query(User.id).filter(User.role == "USER").order_by(User.id).first()[0]
-    return {"Authorization": f"Bearer {create_token(user_id, 'access', timedelta(minutes=5))}"}
+    return {"Authorization": f"Bearer {create_access_token(user_id)}"}
 
 
 def test_company_list_detail_search_and_invalid_id():

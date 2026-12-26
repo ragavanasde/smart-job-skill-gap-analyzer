@@ -1,0 +1,60 @@
+"""Explicit, versioned database migrations.
+
+Migrations are never executed during application startup. Operators must run
+the migration CLI against a verified database endpoint.
+"""
+"""Versioned database migration ownership boundaries."""
+
+MIGRATION_OWNED_TABLES = frozenset(
+    {
+        "authentication_sessions",
+        "authentication_abuse_buckets",
+        "administrator_mfa_bootstrap_credentials",
+        "email_identities",
+        "employer_job_draft_idempotency",
+        "employer_job_draft_revisions",
+        "employer_job_drafts",
+        "employer_job_publication_events",
+        "employer_job_publication_idempotency",
+        "employer_job_publications",
+        "employer_job_submission_disclosures",
+        "employer_job_submission_events",
+        "employer_job_submission_idempotency",
+        "employer_job_submissions",
+        "employer_recruitment_access_events",
+        "employer_recruitment_cases",
+        "employer_recruitment_events",
+        "employer_recruitment_idempotency",
+        "candidate_credentials",
+        "candidate_credential_events",
+        "candidate_credential_idempotency",
+        "subscription_plans",
+        "subscriptions",
+        "payment_events",
+        "payment_event_processing",
+        "payment_reconciliation",
+        "subscription_commands",
+        "r13_task_intents",
+        "r13_notifications",
+        "r13_privacy_requests",
+        "r13_privacy_request_events",
+        "r13_privacy_subject_states",
+        "r13_privacy_artifacts",
+        "r13_privacy_disposition_events",
+        "r13_reconciliation_commands",
+        "r13_reconciliation_events",
+        "mfa_factors",
+        "mfa_authentication_challenges",
+        "mfa_recovery_codes",
+        "oauth_identities",
+        "organization_audit_events",
+        "organization_invitations",
+        "organization_legal_identifiers",
+        "organization_memberships",
+        "organization_verification_events",
+        "organizations",
+        "security_events",
+        "verification_challenges",
+        "verification_delivery_intents",
+    }
+)

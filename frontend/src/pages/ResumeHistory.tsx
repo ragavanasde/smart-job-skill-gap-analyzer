@@ -27,9 +27,9 @@ import {
     Typography,
 } from "@mui/material";
 import ArticleOutlinedIcon from "@mui/icons-material/ArticleOutlined";
+import DeleteOutlineIcon from "@mui/icons-material/DeleteOutlined";
 import AutoGraphOutlinedIcon from "@mui/icons-material/AutoGraphOutlined";
 import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutlined";
-import DeleteOutlineIcon from "@mui/icons-material/DeleteOutlined";
 import DescriptionOutlinedIcon from "@mui/icons-material/DescriptionOutlined";
 import FolderOffOutlinedIcon from "@mui/icons-material/FolderOffOutlined";
 import SearchOutlinedIcon from "@mui/icons-material/SearchOutlined";
@@ -37,7 +37,7 @@ import SchoolOutlinedIcon from "@mui/icons-material/SchoolOutlined";
 import UploadFileOutlinedIcon from "@mui/icons-material/UploadFileOutlined";
 import VisibilityOutlinedIcon from "@mui/icons-material/VisibilityOutlined";
 
-import { deleteResumeHistory, getResumeHistory } from "../api/resumeHistoryApi";
+import { deleteResumeHistory, getResumeHistory, compareResumes } from "../api/resumeHistoryApi";
 import { useWorkflow } from "../contexts/WorkflowContext";
 
 interface ResumeHistoryItem {
@@ -71,6 +71,8 @@ export default function ResumeHistory() {
     const [filter, setFilter] = useState<StatusFilter>("All");
     const [sort, setSort] = useState<SortOption>("newest");
     const [snackbar, setSnackbar] = useState<{ message: string; severity: "success" | "error" } | null>(null);
+    const [compareData, setCompareData] = useState<any | null>(null);
+    const [selectingCompare, setSelectingCompare] = useState<number | null>(null);
 
     const getStatus = useCallback((item: ResumeHistoryItem): HistoryStatus => {
         // The API does not persist roadmap state per resume. The current in-session plan can only
@@ -123,10 +125,26 @@ export default function ResumeHistory() {
             setHistory((items) => items.filter((item) => item.id !== pendingDelete.id));
             setSnackbar({ message: "Resume history entry deleted.", severity: "success" });
         } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : "Failed to delete the history entry";
-            setSnackbar({ message, severity: "error" });
+            setSnackbar({ message: err instanceof Error ? err.message : "Failed to delete the history entry", severity: "error" });
         } finally {
             setPendingDelete(null);
+        }
+    };
+
+    const handleCompareClick = async (id: number) => {
+        if (selectingCompare === null) {
+            setSelectingCompare(id);
+            setSnackbar({ message: "Now click another resume to compare.", severity: "success" });
+        } else if (selectingCompare === id) {
+            setSelectingCompare(null);
+        } else {
+            setSelectingCompare(null);
+            try {
+                const data = await compareResumes(selectingCompare, id);
+                setCompareData(data);
+            } catch {
+                setSnackbar({ message: "Could not compare resumes.", severity: "error" });
+            }
         }
     };
 
@@ -172,15 +190,48 @@ export default function ResumeHistory() {
                 <Box sx={{ textAlign: "center", py: 7 }}><SearchOutlinedIcon color="disabled" sx={{ fontSize: 42 }} /><Typography variant="h6" sx={{ mt: 1 }}>No matching resume history</Typography><Typography color="text.secondary">Try a different filename or filter.</Typography></Box>
             ) : (
                 <Grid container spacing={2.5}>
-                    {visibleHistory.map((item) => <Grid key={item.id} size={{ xs: 12, sm: 6, lg: 4 }}><HistoryCard item={item} status={getStatus(item)} roadmapProgress={item.id === history[0]?.id && learningPlan ? roadmapProgress : null} onView={() => setSelected(item)} onRoadmap={() => navigate("/learning")} onDelete={() => setPendingDelete(item)} /></Grid>)}
+                    {visibleHistory.map((item) => <Grid key={item.id} size={{ xs: 12, sm: 6, lg: 4 }}><HistoryCard item={item} status={getStatus(item)} roadmapProgress={item.id === history[0]?.id && learningPlan ? roadmapProgress : null} onView={() => setSelected(item)} onRoadmap={() => navigate("/learning")} onDelete={() => setPendingDelete(item)} onCompare={() => void handleCompareClick(item.id)} comparePending={selectingCompare === item.id} /></Grid>)}
                 </Grid>
             )}
 
             <DetailsDialog item={selected} status={selected ? getStatus(selected) : "Uploaded"} roadmapProgress={selected?.id === history[0]?.id && learningPlan ? roadmapProgress : null} onClose={() => setSelected(null)} />
             <Dialog open={Boolean(pendingDelete)} onClose={() => setPendingDelete(null)}>
                 <DialogTitle>Delete resume history?</DialogTitle>
-                <DialogContent><Typography color="text.secondary">This will permanently remove <strong>{pendingDelete?.filename}</strong> from your history.</Typography></DialogContent>
-                <DialogActions><Button onClick={() => setPendingDelete(null)}>Cancel</Button><Button color="error" variant="contained" onClick={() => void confirmDelete()}>Delete History</Button></DialogActions>
+                <DialogContent><Typography color="text.secondary">This permanently removes <strong>{pendingDelete?.filename}</strong> from your resume history.</Typography></DialogContent>
+                <DialogActions><Button onClick={() => setPendingDelete(null)}>Cancel</Button><Button color="error" variant="contained" onClick={() => void confirmDelete()}>Delete Resume</Button></DialogActions>
+            </Dialog>
+            {/* Compare Dialog */}
+            <Dialog open={Boolean(compareData)} onClose={() => { setCompareData(null); }} maxWidth="md" fullWidth>
+                <DialogTitle>Resume Comparison</DialogTitle>
+                <DialogContent dividers>
+                    {compareData && (
+                        <Stack spacing={2}>
+                            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+                                <Box sx={{ flex: 1, p: 2, border: "1px solid", borderColor: "divider", borderRadius: 2 }}>
+                                    <Typography variant="subtitle2" color="text.secondary">Resume A</Typography>
+                                    <Typography fontWeight={700} noWrap>{compareData.resume_a.filename}</Typography>
+                                    <Typography variant="h4" color={compareData.resume_a.ats_score >= 70 ? "success.main" : "warning.main"}>{compareData.resume_a.ats_score}</Typography>
+                                    <Typography variant="caption">ATS Score · {compareData.resume_a.skill_count} skills</Typography>
+                                </Box>
+                                <Box sx={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
+                                    <Chip label={compareData.diff.ats_score_change >= 0 ? `+${compareData.diff.ats_score_change}` : `${compareData.diff.ats_score_change}`} color={compareData.diff.ats_score_change > 0 ? "success" : compareData.diff.ats_score_change < 0 ? "error" : "default"} />
+                                </Box>
+                                <Box sx={{ flex: 1, p: 2, border: "1px solid", borderColor: "divider", borderRadius: 2 }}>
+                                    <Typography variant="subtitle2" color="text.secondary">Resume B</Typography>
+                                    <Typography fontWeight={700} noWrap>{compareData.resume_b.filename}</Typography>
+                                    <Typography variant="h4" color={compareData.resume_b.ats_score >= 70 ? "success.main" : "warning.main"}>{compareData.resume_b.ats_score}</Typography>
+                                    <Typography variant="caption">ATS Score · {compareData.resume_b.skill_count} skills</Typography>
+                                </Box>
+                            </Stack>
+                            {compareData.diff.skills_added.length > 0 && <Box><Typography variant="subtitle2" color="success.main">Skills Added in B ({compareData.diff.skills_added.length})</Typography><Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.5} sx={{ mt: 0.5 }}>{compareData.diff.skills_added.map((s: string) => <Chip key={s} label={s} size="small" color="success" />)}</Stack></Box>}
+                            {compareData.diff.skills_removed.length > 0 && <Box><Typography variant="subtitle2" color="error.main">Skills Removed in B ({compareData.diff.skills_removed.length})</Typography><Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.5} sx={{ mt: 0.5 }}>{compareData.diff.skills_removed.map((s: string) => <Chip key={s} label={s} size="small" color="error" />)}</Stack></Box>}
+                            {compareData.diff.keywords_gained.length > 0 && <Box><Typography variant="subtitle2" color="success.main">Keywords Gained ({compareData.diff.keywords_gained.length})</Typography><Stack direction="row" flexWrap="wrap" useFlexGap spacing={0.5} sx={{ mt: 0.5 }}>{compareData.diff.keywords_gained.map((s: string) => <Chip key={s} label={s} size="small" color="success" variant="outlined" />)}</Stack></Box>}
+                            {compareData.diff.sections_added.length > 0 && <Typography color="success.main">Sections added: {compareData.diff.sections_added.join(", ")}</Typography>}
+                            {compareData.diff.sections_removed.length > 0 && <Typography color="error.main">Sections removed: {compareData.diff.sections_removed.join(", ")}</Typography>}
+                        </Stack>
+                    )}
+                </DialogContent>
+                <DialogActions><Button onClick={() => { setCompareData(null); }}>Close</Button></DialogActions>
             </Dialog>
             <Snackbar open={Boolean(snackbar)} autoHideDuration={5000} onClose={() => setSnackbar(null)}><Alert severity={snackbar?.severity} onClose={() => setSnackbar(null)}>{snackbar?.message}</Alert></Snackbar>
         </Stack>
@@ -191,8 +242,8 @@ function SummaryCard({ icon, label, value, description, loading }: { icon: React
     return <Grid size={{ xs: 12, sm: 6, lg: 3 }}><Card elevation={0} sx={{ height: "100%", border: "1px solid", borderColor: "divider", borderRadius: 3, boxShadow: 1, transition: "transform 160ms ease, box-shadow 160ms ease", "&:hover": { transform: "translateY(-4px)", boxShadow: 4 } }}><CardContent><Stack direction="row" spacing={1.5} sx={{ alignItems: "center" }}><Box sx={{ display: "grid", placeItems: "center", p: 1, color: "primary.main", bgcolor: "primary.50", borderRadius: 2 }}>{icon}</Box><Typography variant="body2" color="text.secondary">{label}</Typography></Stack>{loading ? <Skeleton width="45%" height={48} /> : <Typography variant="h4" sx={{ mt: 2, fontWeight: 700 }}>{value}</Typography>}<Typography variant="caption" color="text.secondary">{description}</Typography></CardContent></Card></Grid>;
 }
 
-function HistoryCard({ item, status, roadmapProgress, onView, onRoadmap, onDelete }: { item: ResumeHistoryItem; status: HistoryStatus; roadmapProgress: number | null; onView: () => void; onRoadmap: () => void; onDelete: () => void }) {
-    return <Card elevation={0} sx={{ height: "100%", border: "1px solid", borderColor: "divider", borderRadius: 3, overflow: "hidden", boxShadow: 1, transition: "transform 160ms ease, box-shadow 160ms ease", "&:hover": { transform: "translateY(-4px)", boxShadow: 4 } }}><CardActionArea onClick={onView} sx={{ alignItems: "stretch", height: "calc(100% - 52px)" }}><CardContent><Stack direction="row" spacing={1.5} sx={{ justifyContent: "space-between", alignItems: "flex-start" }}><Stack direction="row" spacing={1.25} sx={{ minWidth: 0 }}><ArticleOutlinedIcon color="primary" /><Box sx={{ minWidth: 0 }}><Tooltip title={item.filename}><Typography noWrap sx={{ fontWeight: 700 }}>{item.filename}</Typography></Tooltip><Typography variant="caption" color="text.secondary">{formatDate(item.uploaded_at)}</Typography></Box></Stack><Chip label={status} color={statusColor(status)} size="small" /></Stack><Divider sx={{ my: 2 }} /><Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}><Metric label="Extracted skills" value={item.skills?.length ?? 0} /><Metric label="Recommended jobs" value={item.recommended_jobs ?? 0} /><Metric label="Selected job" value="Not stored" /><Metric label="Match percentage" value="N/A" /></Box><Box sx={{ mt: 2.25 }}><Stack direction="row" sx={{ justifyContent: "space-between" }}><Typography variant="body2" color="text.secondary">Roadmap completion</Typography><Typography variant="body2" sx={{ fontWeight: 700 }}>{roadmapProgress === null ? "N/A" : `${roadmapProgress}%`}</Typography></Stack>{roadmapProgress === null ? <Typography variant="caption" color="text.secondary">Not stored with this resume</Typography> : <LinearProgress variant="determinate" value={roadmapProgress} sx={{ height: 7, borderRadius: 4, mt: 0.75 }} />}</Box></CardContent></CardActionArea><CardActions sx={{ px: 2, pb: 1.5, justifyContent: "space-between" }}><Button size="small" startIcon={<VisibilityOutlinedIcon />} onClick={onView}>View Analysis</Button><Stack direction="row"><Tooltip title="View Roadmap"><Button size="small" onClick={onRoadmap}>Roadmap</Button></Tooltip><Tooltip title="Delete History"><Button size="small" color="error" onClick={onDelete} aria-label={`Delete ${item.filename}`}><DeleteOutlineIcon fontSize="small" /></Button></Tooltip></Stack></CardActions></Card>;
+function HistoryCard({ item, status, roadmapProgress, onView, onRoadmap, onDelete, onCompare, comparePending }: { item: ResumeHistoryItem; status: HistoryStatus; roadmapProgress: number | null; onView: () => void; onRoadmap: () => void; onDelete: () => void; onCompare: () => void; comparePending: boolean }) {
+    return <Card elevation={0} sx={{ height: "100%", border: "1px solid", borderColor: comparePending ? "primary.main" : "divider", borderRadius: 3, overflow: "hidden", boxShadow: 1, transition: "transform 160ms ease, box-shadow 160ms ease", "&:hover": { transform: "translateY(-4px)", boxShadow: 4 } }}><CardActionArea onClick={onView} sx={{ alignItems: "stretch", height: "calc(100% - 52px)" }}><CardContent><Stack direction="row" spacing={1.5} sx={{ justifyContent: "space-between", alignItems: "flex-start" }}><Stack direction="row" spacing={1.25} sx={{ minWidth: 0 }}><ArticleOutlinedIcon color="primary" /><Box sx={{ minWidth: 0 }}><Tooltip title={item.filename}><Typography noWrap sx={{ fontWeight: 700 }}>{item.filename}</Typography></Tooltip><Typography variant="caption" color="text.secondary">{formatDate(item.uploaded_at)}</Typography></Box></Stack><Chip label={status} color={statusColor(status)} size="small" /></Stack><Divider sx={{ my: 2 }} /><Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}><Metric label="Extracted skills" value={item.skills?.length ?? 0} /><Metric label="Recommended jobs" value={item.recommended_jobs ?? 0} /><Metric label="Selected job" value="Not stored" /><Metric label="Match percentage" value="N/A" /></Box><Box sx={{ mt: 2.25 }}><Stack direction="row" sx={{ justifyContent: "space-between" }}><Typography variant="body2" color="text.secondary">Roadmap completion</Typography><Typography variant="body2" sx={{ fontWeight: 700 }}>{roadmapProgress === null ? "N/A" : `${roadmapProgress}%`}</Typography></Stack>{roadmapProgress === null ? <Typography variant="caption" color="text.secondary">Not stored with this resume</Typography> : <LinearProgress variant="determinate" value={roadmapProgress} sx={{ height: 7, borderRadius: 4, mt: 0.75 }} />}</Box></CardContent></CardActionArea><CardActions sx={{ px: 2, pb: 1.5, justifyContent: "space-between" }}><Button size="small" startIcon={<VisibilityOutlinedIcon />} onClick={onView}>View Analysis</Button><Stack direction="row"><Tooltip title="View Roadmap"><Button size="small" onClick={onRoadmap}>Roadmap</Button></Tooltip><Tooltip title={comparePending ? "Click another resume to compare" : "Compare with another resume"}><Button size="small" color={comparePending ? "primary" : "inherit"} variant={comparePending ? "contained" : "text"} onClick={onCompare}>Compare</Button></Tooltip><Tooltip title="Delete resume"><Button size="small" color="error" onClick={onDelete} aria-label={`Delete ${item.filename}`}><DeleteOutlineIcon fontSize="small" /></Button></Tooltip></Stack></CardActions></Card>;
 }
 
 function Metric({ label, value }: { label: string; value: string | number }) { return <Box sx={{ minWidth: 0 }}><Typography variant="caption" color="text.secondary">{label}</Typography><Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>{value}</Typography></Box>; }

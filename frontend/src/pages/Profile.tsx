@@ -24,14 +24,16 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import profileService from "../services/profileService";
 import type { Profile } from "../types/profile";
+import MfaStepUpDialog from "../components/MfaStepUpDialog";
 
 export default function ProfilePage() {
-    const { logout } = useAuth();
+    const { logout, logoutAll } = useAuth();
     const navigate = useNavigate();
 
     const [profile, setProfile] = useState<Profile | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [logoutAllStepUp, setLogoutAllStepUp] = useState(false);
 
     async function loadProfile() {
         setError(null);
@@ -51,6 +53,11 @@ export default function ProfilePage() {
 
     async function handleLogout() {
         await logout();
+        navigate("/login");
+    }
+
+    async function handleLogoutAll() {
+        await logoutAll();
         navigate("/login");
     }
 
@@ -198,6 +205,15 @@ export default function ProfilePage() {
 
                     <Button
                         fullWidth
+                        variant="outlined"
+                        onClick={() => navigate("/security/mfa")}
+                        sx={{ mb: 1.5 }}
+                    >
+                        Manage multi-factor authentication
+                    </Button>
+
+                    <Button
+                        fullWidth
                         color="error"
                         variant="contained"
                         startIcon={<LogoutIcon />}
@@ -206,9 +222,28 @@ export default function ProfilePage() {
                         Logout
                     </Button>
 
+                    <Button
+                        fullWidth
+                        color="error"
+                        variant="outlined"
+                        onClick={() => setLogoutAllStepUp(true)}
+                        sx={{ mt: 1.5 }}
+                    >
+                        Logout all devices
+                    </Button>
+
                 </CardContent>
 
             </Card>
+            <MfaStepUpDialog
+                open={logoutAllStepUp}
+                operationLabel="sign out every device"
+                onCancel={() => setLogoutAllStepUp(false)}
+                onVerified={async () => {
+                    setLogoutAllStepUp(false);
+                    await handleLogoutAll();
+                }}
+            />
         </Box>
     );
 }

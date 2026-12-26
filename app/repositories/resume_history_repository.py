@@ -14,36 +14,14 @@ class ResumeHistoryRepository:
         self.db.refresh(history)
         return history
 
-    def get_all(self):
-        return (
-            self.db.query(ResumeHistory)
-            .order_by(ResumeHistory.uploaded_at.desc())
-            .all()
-        )
-
     def get_all_for_user(self, user_id: int):
-        return self.db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id).order_by(ResumeHistory.uploaded_at.desc()).all()
+        return self.db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id, ResumeHistory.available()).order_by(ResumeHistory.uploaded_at.desc()).all()
 
     def get_latest_for_user(self, user_id: int):
-        return self.db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id).order_by(ResumeHistory.uploaded_at.desc()).first()
-
-    def get_latest(self):
-        """
-        Returns the most recently uploaded resume.
-        """
-        return (
-            self.db.query(ResumeHistory)
-            .order_by(ResumeHistory.uploaded_at.desc())
-            .first()
-        )
-
-    def get_by_id(self, id: int):
-        return self.db.query(ResumeHistory).filter(ResumeHistory.id == id).first()
+        return self.db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id, ResumeHistory.available()).order_by(ResumeHistory.uploaded_at.desc()).first()
 
     def get_by_id_for_user(self, id: int, user_id: int):
-        return self.db.query(ResumeHistory).filter(ResumeHistory.id == id, ResumeHistory.user_id == user_id).first()
+        return self.db.query(ResumeHistory).filter(ResumeHistory.id == id, ResumeHistory.user_id == user_id, ResumeHistory.available()).first()
 
-    def delete(self, history: ResumeHistory):
-        self.db.delete(history)
-        self.db.commit()
-        return True
+    def get_by_id_for_user_for_deletion(self, id: int, user_id: int):
+        return self.db.query(ResumeHistory).filter(ResumeHistory.id == id, ResumeHistory.user_id == user_id).with_for_update().first()

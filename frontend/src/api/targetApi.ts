@@ -50,6 +50,15 @@ export async function setCustomTarget(payload: CustomTargetPayload): Promise<Act
     }
 }
 
+export async function selectCatalogOccupation(occupationKey: string, signal?: AbortSignal): Promise<ActiveTarget> {
+    try {
+        const { data } = await api.post<ActiveTarget>("/targets/catalog-occupation", { occupation_key: occupationKey }, { signal });
+        return data;
+    } catch (error) {
+        throw new Error(errorMessage(error, "Unable to select the catalog occupation."), { cause: error });
+    }
+}
+
 export async function generateActiveTargetRoadmap(): Promise<RoadmapResponse> {
     try {
         const { data } = await api.post<RoadmapResponse>("/targets/active/generate-roadmap");

@@ -7,12 +7,15 @@ export interface RecommendedJob {
     match_percentage: number;
     matched_skills: string[];
     missing_skills: string[];
+    ats_tier?: string;
 }
 
 export interface ResumeResponse {
     resume_id?: number;
     filename: string;
     resume_skills: string[];
+    ats_score?: number;
+    ats_tier?: string;
     recommended_jobs: RecommendedJob[];
     ats_report?: ATSReport;
 }

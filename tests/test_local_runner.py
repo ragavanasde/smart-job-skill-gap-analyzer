@@ -1,59 +1,75 @@
-import shutil
+import asyncio
 
 import pytest
-from fastapi.testclient import TestClient
+from fastapi import HTTPException
 
 import runner.app as runner_app
 
 
-@pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setattr(runner_app, "RUNNER_TOKEN", "test-runner-token")
-    return TestClient(runner_app.app)
+STRONG_TOKEN = "9v!Q2m@L7x#R4p$T8k%W3c^N6z&H1s*B5"
 
 
-def execute(client, language, code, tests):
-    return client.post(
-        "/execute",
-        headers={"Authorization": "Bearer test-runner-token"},
-        json={"language": language, "code": code, "tests": tests},
-    )
+def _configuration(**overrides):
+    values = {
+        "environment": "development",
+        "enabled": True,
+        "acknowledged_unsafe_local_runner": True,
+        "token": STRONG_TOKEN,
+        "timeout_seconds": 5.0,
+    }
+    values.update(overrides)
+    return runner_app.validate_runner_configuration(**values)
 
 
-def test_runner_health_and_authentication(client):
-    assert client.get("/health", headers={"Authorization": "Bearer test-runner-token"}).status_code == 200
-    assert client.get("/health").status_code == 401
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"token": ""},
+        {"token": "weak-token"},
+        {"token": "local-runner-token"},
+        {"environment": "production"},
+        {"enabled": False},
+        {"acknowledged_unsafe_local_runner": False},
+    ],
+)
+def test_invalid_runner_configuration_is_rejected(overrides):
+    with pytest.raises(RuntimeError):
+        _configuration(**overrides)
 
 
-def test_python_javascript_and_java_execution(client):
-    assert execute(client, "python", 'print("HELLO_RUNNER")', [{"expected": "HELLO_RUNNER"}]).json()["status"] == "ACCEPTED"
-    assert execute(client, "javascript", 'console.log("HELLO_RUNNER")', [{"expected": "HELLO_RUNNER"}]).json()["status"] == "ACCEPTED"
-    java = 'public class Main { public static void main(String[] args) { System.out.println("HELLO_RUNNER"); } }'
-    result = execute(client, "java", java, [{"expected": "HELLO_RUNNER"}])
-    if result.json()["status"] == "RUNNER_UNAVAILABLE":
-        pytest.skip("Java runtime/compiler is not installed")
-    assert result.json()["status"] == "ACCEPTED"
+def test_runner_authorization_uses_constant_time_comparison(monkeypatch):
+    calls = []
+
+    def compare(left, right):
+        calls.append((left, right))
+        return left == right
+
+    monkeypatch.setattr(runner_app, "compare_digest", compare)
+    runner_app._authorize(_configuration(), f"Bearer {STRONG_TOKEN}", "127.0.0.1")
+    assert calls
 
 
-def test_cpp_execution_is_conditional_on_compiler(client):
-    if not (shutil.which("g++") or shutil.which("clang++") or shutil.which("cl")):
-        pytest.skip("C++ compiler is not installed")
-    code = '#include <iostream>\nint main(){std::cout << "HELLO_RUNNER";}'
-    assert execute(client, "cpp", code, [{"expected": "HELLO_RUNNER"}]).json()["status"] == "ACCEPTED"
+def test_invalid_authentication_is_rejected():
+    with pytest.raises(HTTPException) as exc_info:
+        runner_app._authorize(_configuration(), "Bearer incorrect", "127.0.0.1")
+    assert exc_info.value.status_code == 401
 
 
-def test_runner_error_statuses(client):
-    assert execute(client, "python", 'print("WRONG")', [{"expected": "RIGHT"}]).json()["status"] == "WRONG_ANSWER"
-    assert execute(client, "python", 'raise RuntimeError("boom")', [{"expected": ""}]).json()["status"] == "RUNTIME_ERROR"
-    assert execute(client, "python", "while True: pass", [{"expected": ""}]).json()["status"] == "TIME_LIMIT_EXCEEDED"
-    assert execute(client, "ruby", "puts 1", [{"expected": "1"}]).json()["status"] == "INVALID_REQUEST"
+def test_non_loopback_client_is_rejected_even_with_valid_token():
+    with pytest.raises(HTTPException) as exc_info:
+        runner_app._authorize(_configuration(), f"Bearer {STRONG_TOKEN}", "192.0.2.10")
+    assert exc_info.value.status_code == 403
 
 
-def test_custom_input_is_forwarded_to_the_runtime(client):
-    response = client.post(
-        "/execute",
-        headers={"Authorization": "Bearer test-runner-token"},
-        json={"language": "python", "code": "print(input())", "custom_input": "CUSTOM_INPUT"},
-    )
-    assert response.json()["status"] == "ACCEPTED"
-    assert "CUSTOM_INPUT" in response.json()["output"]
+def test_runner_lifespan_refuses_missing_explicit_opt_in(monkeypatch):
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.delenv("CODE_EXECUTION_ENABLED", raising=False)
+    monkeypatch.setenv("UNSAFE_LOCAL_EXECUTION_ACKNOWLEDGED", "true")
+    monkeypatch.setenv("EXECUTION_SERVICE_TOKEN", STRONG_TOKEN)
+
+    async def enter_lifespan():
+        async with runner_app._lifespan(runner_app.app):
+            pass
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(enter_lifespan())

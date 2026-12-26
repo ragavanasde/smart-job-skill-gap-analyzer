@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from app.models.job import Job, JobStatus
 from app.models.job_application import JobApplication
 from app.models.mock_interview import MockInterview
+from app.services.job_visibility_service import candidate_visible_jobs
 
 
 class DashboardService:
@@ -16,11 +17,9 @@ class DashboardService:
         # Active Jobs
         # ==========================
 
-        jobs = (
-            self.db.query(Job)
-            .filter(Job.status == JobStatus.ACTIVE)
-            .all()
-        )
+        jobs = candidate_visible_jobs(self.db.query(Job)).filter(
+            Job.status == JobStatus.ACTIVE
+        ).all()
 
         total_jobs = len(jobs)
 

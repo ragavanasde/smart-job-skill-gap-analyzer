@@ -1,15 +1,15 @@
 import asyncio
-import csv
-import io
 import secrets
+import re
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.security import require_roles
+from app.core.config import settings as app_settings
 from app.db.database import get_db
 from app.models.job import Job, JobStatus
 from app.models.company import Company
@@ -23,15 +23,47 @@ from app.models.mock_interview import MockInterview
 from app.models.learning_progress import LearningProgress
 from app.models.user_target import UserTarget
 from app.models.admin import AdminActivityLog, SystemSetting
-from app.core.security import hash_password
+from app.models.identity import MfaFactor
 from app.schemas.company_intelligence import StartupUpsert
 from app.services.technical_skills_engine import skills_engine
 from app.services.verified_import_service import company_import_service, startup_import_service
 from app.services.company_intelligence_service import company_intelligence_service
 from app.services.startup_ingestion_service import startup_ingestion_service
+from app.services.admin_export_service import (
+    EXPORT_DEFINITIONS,
+    MAX_EXPORT_ROWS,
+    ExportLimitExceeded,
+    load_export_data,
+    render_csv,
+)
+from app.services.job_deletion_service import (
+    lock_job_for_deletion,
+    preserve_applications_before_job_deletion,
+)
+from app.services.password_recovery_service import issue_reset_token, revoke_refresh_sessions, send_reset_email
+from app.services.authentication_session_service import revoke_all_user_sessions
+from app.services.mfa_step_up_service import (
+    require_recent_totp_admin,
+    require_recent_totp_admin_target,
+)
 
 router = APIRouter(prefix="/admin", tags=["Administration"])
 admin_only = require_roles(Role.ADMIN)
+
+_SENSITIVE_SETTING_PARTS = frozenset({
+    "api", "credential", "database", "dsn", "key", "password", "secret", "smtp", "token",
+})
+
+
+def _setting_is_sensitive(key: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]+", "_", key.casefold()).strip("_")
+    return any(part in _SENSITIVE_SETTING_PARTS for part in normalized.split("_"))
+
+
+def _public_setting(row: SystemSetting) -> dict:
+    if _setting_is_sensitive(row.key):
+        return {"key": row.key, "value": None, "configured": row.value is not None, "updated_at": row.updated_at}
+    return {"key": row.key, "value": row.value, "configured": row.value is not None, "updated_at": row.updated_at}
 
 
 @router.post("/import/companies")
@@ -175,8 +207,8 @@ class JobUpdate(BaseModel):
     status: JobStatus | None = None
 
 
-def _audit(db: Session, admin: User, action: str, resource: str, resource_id: int | None = None, detail: str | None = None) -> None:
-    db.add(AdminActivityLog(admin_user_id=admin.id, action=action, resource=resource, resource_id=resource_id, detail=detail))
+def _audit(db: Session, admin: User, action: str, resource: str, resource_id: int | None = None, detail: str | None = None, metadata_json: dict | None = None) -> None:
+    db.add(AdminActivityLog(admin_user_id=admin.id, action=action, resource=resource, resource_id=resource_id, detail=detail, metadata_json=metadata_json))
 
 
 @router.get("/users/manage")
@@ -190,32 +222,83 @@ def manage_users(search: str | None = None, role: Role | None = None, active: bo
 
 
 @router.patch("/users/{user_id}")
-def update_user(user_id: int, payload: UserUpdate, admin: User = Depends(admin_only), db: Session = Depends(get_db)):
-    row = db.get(User, user_id)
+def update_user(user_id: int, payload: UserUpdate, admin: User = Depends(require_recent_totp_admin_target), db: Session = Depends(get_db)):
+    row = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not row: raise HTTPException(404, "User not found")
     if row.id == admin.id and payload.is_active is False: raise HTTPException(400, "Administrators cannot deactivate themselves")
-    if payload.role is not None: row.role = payload.role
-    if payload.is_active is not None: row.is_active = payload.is_active
+    security_changed = False
+    if payload.role is not None and payload.role != row.role:
+        if app_settings.MFA_AUTHENTICATION_ENABLED and payload.role == Role.ADMIN:
+            active_factor = db.query(MfaFactor.id).filter(
+                MfaFactor.user_id == row.id,
+                MfaFactor.confirmed_at.is_not(None),
+                MfaFactor.disabled_at.is_(None),
+            ).with_for_update().first()
+            if active_factor is None:
+                raise HTTPException(409, "Administrator promotion requires active MFA")
+        row.role = payload.role
+        security_changed = True
+    if payload.is_active is not None and payload.is_active != row.is_active:
+        row.is_active = payload.is_active
+        # Both deactivation and reactivation invalidate prior account security
+        # state. Reactivation must not revive stale sessions or challenges.
+        security_changed = True
+    if security_changed:
+        revoke_all_user_sessions(db, row)
     _audit(db, admin, "update", "user", row.id); db.commit(); db.refresh(row)
     return _user_summary(row)
 
 
 @router.delete("/users/{user_id}")
-def delete_user(user_id: int, admin: User = Depends(admin_only), db: Session = Depends(get_db)):
-    row = db.get(User, user_id)
+def delete_user(user_id: int, admin: User = Depends(require_recent_totp_admin_target), db: Session = Depends(get_db)):
+    row = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not row: raise HTTPException(404, "User not found")
     if row.id == admin.id: raise HTTPException(400, "Administrators cannot delete themselves")
+    if db.query(ResumeHistory.id).filter(ResumeHistory.user_id == row.id).first():
+        raise HTTPException(
+            409,
+            "User deletion is blocked while resume history exists; deactivate the account instead",
+        )
     _audit(db, admin, "delete", "user", row.id); db.delete(row); db.commit()
     return {"deleted": user_id}
 
 
 @router.post("/users/{user_id}/reset-password")
-def reset_user_password(user_id: int, admin: User = Depends(admin_only), db: Session = Depends(get_db)):
-    row = db.get(User, user_id)
-    if not row: raise HTTPException(404, "User not found")
-    temporary_password = secrets.token_urlsafe(12)
-    row.password_hash = hash_password(temporary_password); _audit(db, admin, "update", "user", row.id, "password reset"); db.commit()
-    return {"user_id": row.id, "temporary_password": temporary_password}
+def reset_user_password(user_id: int, admin: User = Depends(require_recent_totp_admin_target), db: Session = Depends(get_db)):
+    row = db.query(User).filter(User.id == user_id).with_for_update().first()
+    if not row:
+        raise HTTPException(404, "User not found")
+    if row.role != Role.USER:
+        raise HTTPException(403, "Privileged accounts require the approved privileged recovery process")
+    if not row.is_active:
+        raise HTTPException(409, "Password recovery is unavailable for an inactive account")
+
+    # Email verification is not represented in the current schema. As an
+    # interim restriction, administrators can initiate recovery only for an
+    # active non-privileged account and only to its established primary email.
+    token = issue_reset_token(db, row)
+    revoked_sessions = revoke_refresh_sessions(db, row.id)
+    _audit(
+        db,
+        admin,
+        "password_recovery_initiated",
+        "user",
+        row.id,
+        metadata_json={
+            "delivery_destination": "account_primary_email",
+            "email_verification_available": False,
+            "refresh_sessions_revoked": revoked_sessions,
+        },
+    )
+    db.flush()
+    try:
+        send_reset_email(row, token)
+        db.commit()
+    except Exception:
+        db.rollback()
+        # Do not attach an SMTP exception that could contain message metadata.
+        raise HTTPException(503, "Password recovery could not be initiated") from None
+    return {"message": "Password recovery instructions were submitted to the configured email service."}
 
 
 @router.get("/users/{user_id}/activity")
@@ -404,9 +487,24 @@ def update_job(job_id: int, payload: JobUpdate, admin: User = Depends(admin_only
 
 @router.delete("/jobs/{job_id}")
 def delete_job(job_id: int, admin: User = Depends(admin_only), db: Session = Depends(get_db)):
-    row = db.get(Job, job_id)
+    row = lock_job_for_deletion(db, job_id)
     if not row: raise HTTPException(404, "Job not found")
-    _audit(db, admin, "delete", "job", row.id); db.delete(row); db.commit(); return {"deleted": job_id}
+    try:
+        preserved = preserve_applications_before_job_deletion(db, row)
+        _audit(
+            db,
+            admin,
+            "delete",
+            "job",
+            row.id,
+            metadata_json={"preserved_applications": preserved},
+        )
+        db.delete(row)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {"deleted": job_id}
 
 
 @router.get("/audit")
@@ -417,23 +515,37 @@ def audit_logs(page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=2
 
 @router.get("/settings")
 def settings(_: User = Depends(admin_only), db: Session = Depends(get_db)):
-    return [{"key": item.key, "value": item.value, "updated_at": item.updated_at} for item in db.query(SystemSetting).order_by(SystemSetting.key).all()]
+    return [_public_setting(item) for item in db.query(SystemSetting).order_by(SystemSetting.key).all()]
 
 
 @router.put("/settings/{key}")
-def update_setting(key: str, value: str, admin: User = Depends(admin_only), db: Session = Depends(get_db)):
-    row = db.get(SystemSetting, key) or SystemSetting(key=key); row.value = value; row.updated_by = admin.id; db.add(row); _audit(db, admin, "update", "setting", detail=key); db.commit(); return {"key": key, "value": value}
+def update_setting(key: str, value: str, admin: User = Depends(require_recent_totp_admin), db: Session = Depends(get_db)):
+    row = db.get(SystemSetting, key) or SystemSetting(key=key); row.value = value; row.updated_by = admin.id; db.add(row); _audit(db, admin, "update", "setting", detail=key); db.commit(); return _public_setting(row)
 
 
 @router.get("/export/{resource}")
-def export_resource(resource: str, format: str = Query("json", pattern="^(json|csv)$"), _: User = Depends(admin_only), db: Session = Depends(get_db)):
-    models = {"companies": Company, "startups": StartupInformation, "jobs": Job, "users": User}
-    model = models.get(resource)
-    if model is None: raise HTTPException(404, "Export resource not supported")
-    rows = db.query(model).limit(5000).all(); data = [{column.name: getattr(row, column.name) for column in model.__table__.columns} for row in rows]
-    if format == "json": return data
-    output = io.StringIO(); writer = csv.DictWriter(output, fieldnames=list(data[0]) if data else [column.name for column in model.__table__.columns]); writer.writeheader(); writer.writerows(data)
-    return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename={resource}.csv"})
+def export_resource(resource: str, export_format: str = Query("json", alias="format", pattern="^(json|csv)$"), admin: User = Depends(require_recent_totp_admin), db: Session = Depends(get_db)):
+    definition = EXPORT_DEFINITIONS.get(resource)
+    if definition is None:
+        raise HTTPException(404, "Export resource not supported")
+    try:
+        data = load_export_data(db, definition)
+    except ExportLimitExceeded as exc:
+        _audit(db, admin, "export_rejected", resource, metadata_json={"format": export_format, "reason": "row_limit", "max_rows": MAX_EXPORT_ROWS})
+        db.commit()
+        raise HTTPException(413, f"Export exceeds the {MAX_EXPORT_ROWS}-row limit") from exc
+
+    _audit(db, admin, "export", resource, metadata_json={"format": export_format, "row_count": len(data), "max_rows": MAX_EXPORT_ROWS})
+    db.commit()
+    filename = f"admin-{resource}-export.{export_format}"
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "X-Export-Row-Count": str(len(data)),
+        "X-Export-Limit": str(MAX_EXPORT_ROWS),
+    }
+    if export_format == "json":
+        return JSONResponse(content=data, headers=headers)
+    return Response(content=render_csv(definition.fields, data), media_type="text/csv", headers=headers)
 
 
 @router.get("/resumes")

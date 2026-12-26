@@ -1,4 +1,4 @@
-import api from "./api";
+import api, { API_BASE_URL } from "./api";
 
 export type CareerGPSData = {
     readiness_score: number;
@@ -61,3 +61,30 @@ export const getAICareerCoach = async () => (await api.get<CareerGPSData>("/care
 
 export const updateCareerGoals = async (values: Partial<CareerGPSData["goals"]>) =>
     (await api.patch<CareerGPSData>("/career-gps/goals", values)).data;
+
+export type PublicReadinessCard = {
+    name: string;
+    readiness_score: number | null;
+    learning_progress: number;
+    top_skills: string[];
+    target_role: string | null;
+    target_company: string | null;
+    xp: number;
+    career_path: string;
+};
+
+export const createShareToken = async (): Promise<{ token: string; url_path: string; expires_at: string }> =>
+    (await api.post("/career-gps/share-token")).data;
+
+export const getPublicReadinessCard = async (token: string): Promise<PublicReadinessCard> => {
+    const response = await fetch(`${API_BASE_URL.replace(/\/$/, "")}/career-gps/readiness-card`, {
+        method: "POST",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+    });
+    if (!response.ok) throw new Error("Readiness card unavailable");
+    return response.json() as Promise<PublicReadinessCard>;
+};

@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import inspect
 
 from app.core.security import create_token, decode_token, validate_password
+from tests.session_helpers import create_unbound_access_token
 from app.db.database import engine
 from app.main import app
 from app.models.mock_interview import AssessmentAttempt
@@ -53,7 +54,7 @@ def test_protected_routes_reject_missing_and_malformed_tokens():
 
 
 def test_admin_route_is_forbidden_for_an_authenticated_normal_user_without_database_mutation():
-    token = create_token(999999999, "access", timedelta(minutes=5))
+    token = create_unbound_access_token(999999999)
     # The token is structurally valid but points to no user; backend must reject it.
     with TestClient(app) as client:
         assert client.get("/admin/stats", headers={"Authorization": f"Bearer {token}"}).status_code == 401
@@ -76,12 +77,13 @@ def test_openapi_exposes_core_workflow_routes():
         "/interviews/start",
         "/assessments/start",
         "/learning/resources",
+        "/learning/recommendations",
         "/dashboard",
     }
     assert expected <= paths
 
 
 def test_token_tampering_is_rejected():
-    token = create_token(42, "access", timedelta(minutes=5))
+    token = create_unbound_access_token(42)
     with pytest.raises(HTTPException):
         decode_token(f"{token}x", "access")

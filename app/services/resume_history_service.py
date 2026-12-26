@@ -11,8 +11,11 @@ class ResumeHistoryService:
         self,
         filename,
         skills,
-        recommended_jobs
-        , user_id=None, content_hash=None, ats_analysis=None, storage_path=None
+        recommended_jobs,
+        user_id: int,
+        content_hash=None,
+        ats_analysis=None,
+        storage_path=None,
     ):
 
         history = ResumeHistory(
@@ -27,6 +30,5 @@ class ResumeHistoryService:
 
         return self.repository.create(history)
 
-    def get_history(self):
-
-        return self.repository.get_all()
+    def get_history(self, user_id: int):
+        return self.repository.get_all_for_user(user_id)

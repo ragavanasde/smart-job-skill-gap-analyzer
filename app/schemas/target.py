@@ -16,6 +16,10 @@ class CompanyRoleTargetRequest(BaseModel):
     role_id: int = Field(gt=0)
 
 
+class CatalogOccupationTargetRequest(BaseModel):
+    occupation_key: str = Field(min_length=3, max_length=180)
+
+
 class TargetResponse(BaseModel):
     id: int
     source_type: Literal["scraped", "custom"]

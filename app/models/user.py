@@ -20,6 +20,12 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[Role] = mapped_column(SqlEnum(Role), default=Role.USER, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # The identity migration owns this column. ``system=True`` keeps legacy
+    # bootstrap from creating it before migration preflight while still mapping
+    # it for all post-migration runtime queries and writes.
+    security_version: Mapped[int] = mapped_column(
+        Integer, default=0, nullable=False, system=True
+    )
     last_login: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC), nullable=False)

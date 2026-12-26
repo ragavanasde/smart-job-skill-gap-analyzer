@@ -6,6 +6,7 @@ from app.core.security import require_roles
 from app.db.database import get_db
 from app.models.content import CodingQuestion, InterviewQuestion, LearningResource
 from app.models.user import Role, User
+from app.services.learning_resource_policy import canonical_learning_url
 
 router = APIRouter(tags=["Preparation Content"])
 admin_only = require_roles(Role.ADMIN)
@@ -49,10 +50,15 @@ def interview_questions(category: str | None = None, topic: str | None = None, d
 
 @router.get("/learning/resources")
 def learning_resources(skill: str | None = None, topic: str | None = None, db: Session = Depends(get_db), _: User = Depends(require_roles(Role.USER))):
-    query = db.query(LearningResource).filter(LearningResource.active.is_(True), LearningResource.verified.is_(True))
+    query = db.query(LearningResource).filter(
+        LearningResource.active.is_(True),
+        LearningResource.verified.is_(True),
+        LearningResource.review_status == "APPROVED",
+        LearningResource.canonical_url.is_not(None),
+    )
     if skill: query = query.filter(LearningResource.skill.ilike(f"%{skill}%"))
     if topic: query = query.filter(LearningResource.topic.ilike(f"%{topic}%"))
-    return [{"id": row.id, "title": row.title, "description": row.description, "category": row.category, "topic": row.topic, "skill": row.skill, "resource_type": row.resource_type, "url": row.url, "source": row.source} for row in query.order_by(LearningResource.skill, LearningResource.id).all()]
+    return [{"id": row.id, "title": row.title, "description": row.description, "category": row.category, "topic": row.topic, "skill": row.skill, "resource_type": row.resource_type, "url": canonical_learning_url(row.canonical_url), "source": row.source} for row in query.order_by(LearningResource.skill, LearningResource.id).all()]
 
 
 @router.get("/admin/content/{content_type}")
@@ -60,7 +66,13 @@ def admin_content(content_type: str, _: User = Depends(admin_only), db: Session 
     models = {"coding": CodingQuestion, "interview": InterviewQuestion, "learning": LearningResource}
     model = models.get(content_type)
     if model is None: return []
-    return [{column.name: getattr(row, column.name) for column in model.__table__.columns} for row in db.query(model).order_by(model.id).all()]
+    result = []
+    for row in db.query(model).order_by(model.id).all():
+        serialized = {column.name: getattr(row, column.name) for column in model.__table__.columns}
+        if model is LearningResource:
+            serialized["url"] = canonical_learning_url(row.canonical_url) if row.review_status == "APPROVED" else None
+        result.append(serialized)
+    return result
 
 
 @router.patch("/admin/content/{content_type}/{content_id}")

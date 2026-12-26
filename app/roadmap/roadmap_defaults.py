@@ -1,8 +1,5 @@
 """Consistent, useful defaults for skills outside the curated libraries."""
 
-from urllib.parse import quote_plus
-
-
 def display_skill_name(skill_name: str) -> str:
     cleaned = " ".join((skill_name or "Specialized Technology").replace("_", " ").split())
     return cleaned.title()
@@ -37,12 +34,10 @@ def get_unknown_skill_metadata(skill_name: str) -> dict:
 
 
 def get_unknown_resources(skill_name: str) -> list[dict[str, str]]:
-    name = display_skill_name(skill_name)
-    query = quote_plus(f"{name} official documentation tutorial")
-    return [
-        {"title": f"{name} official documentation", "url": f"https://www.google.com/search?q={query}", "type": "Documentation"},
-        {"title": f"{name} fundamentals tutorial", "url": f"https://www.youtube.com/results?search_query={query}", "type": "Tutorial"},
-    ]
+    # Search-result wrappers are not reviewed learning resources.  Returning
+    # no external link keeps legacy roadmap generation fail-closed until a
+    # curator adds an exact host/path entry to the catalog.
+    return []
 
 
 def get_unknown_projects(skill_name: str) -> list[dict[str, str]]:

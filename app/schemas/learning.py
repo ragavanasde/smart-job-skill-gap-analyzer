@@ -8,7 +8,7 @@ ProgressStatus = Literal["not_started", "in_progress", "completed"]
 
 class LearningProgressSyncRequest(BaseModel):
     roadmap_id: str = Field(min_length=8, max_length=64)
-    roadmap: list[dict[str, Any]] = Field(default_factory=list)
+    roadmap: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
 
 
 class LearningProgressUpdateRequest(BaseModel):

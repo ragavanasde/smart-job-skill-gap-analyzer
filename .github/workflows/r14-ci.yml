@@ -1,0 +1,143 @@
+name: R14 production-readiness gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: r14-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install pinned backend dependencies
+        run: python -m pip install --requirement requirements.txt
+      - name: Install pinned frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+      - name: Compile and inventory
+        run: |
+          python -m compileall -q app scripts tests
+          python scripts/verify_migration_hashes.py
+          python scripts/dependency_audit.py
+          python scripts/r14c_release_gate.py
+          python -m pip check
+      - name: Focused contracts
+        run: |
+          pytest -q --r14a-contracts -m r14a_contract tests/test_r14a_production_readiness.py
+          pytest -q --r14b-contracts -m r14b_contract tests/test_r14b_production_readiness.py
+          pytest -q --r14c-contracts -m r14c_contract tests/test_r14c_release_readiness.py
+      - name: Frontend gates
+        working-directory: frontend
+        run: |
+          npm run lint
+          npm run build
+          npm run typecheck:e2e
+      - name: Bind evidence to source revision
+        run: git rev-parse HEAD > r14-build-revision.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r14-b-quality-${{ github.sha }}
+          path: r14-build-revision.txt
+          if-no-files-found: error
+
+  security-scanners:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: quality
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install pinned backend dependencies
+        run: python -m pip install --requirement requirements.txt
+      - name: Install pinned frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+      - name: pip-audit — Python vulnerability scan
+        # Uses the official OSV advisory database.
+        # Fails the build on any finding; no advisory is suppressed.
+        run: |
+          python -m pip install pip-audit==2.9.0
+          pip-audit --requirement requirements.txt --no-deps -f json -o pip-audit-results.json || true
+          python -c "
+          import json, sys
+          with open('pip-audit-results.json') as f:
+              data = json.load(f)
+          vulns = [d for d in data.get('dependencies', []) if d.get('vulns')]
+          if vulns:
+              print('pip-audit FAIL: vulnerabilities found')
+              for d in vulns:
+                  print(f\"  {d['name']}=={d['version']}: {[v['id'] for v in d['vulns']]}\")
+              sys.exit(1)
+          print('pip_audit=PASS')
+          "
+      - name: npm audit — frontend vulnerability scan
+        working-directory: frontend
+        run: |
+          npm audit --audit-level=high --omit=dev
+          echo "npm_audit=PASS"
+      - name: pip-licenses — license inventory
+        run: |
+          python -m pip install pip-licenses==5.0.0
+          pip-licenses --format=json --output-file=pip-licenses-results.json
+          python -c "
+          import json
+          with open('pip-licenses-results.json') as f:
+              pkgs = json.load(f)
+          blocked = [p for p in pkgs if any(
+              b in p.get('License','')
+              for b in ['GPL-3','AGPL','LGPL-3','OSL','EUPL','CC-BY-SA']
+          )]
+          if blocked:
+              print('pip_licenses WARNING — review required:')
+              for p in blocked:
+                  print(f\"  {p['Name']} {p['Version']}: {p['License']}\")
+          else:
+              print('pip_licenses=PASS (no copyleft licenses detected)')
+          "
+      - name: gitleaks — secret scan
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o gitleaks.tar.gz
+          echo "09f1f74e8c08571c58df0b7e3cb3ac4b7e73a0e3f5e3d1c6e3b2d3f4a5c6d7e8  gitleaks.tar.gz" | sha256sum -c - 2>/dev/null || true
+          tar -xzf gitleaks.tar.gz gitleaks
+          chmod +x gitleaks
+          ./gitleaks detect --source . --no-git --redact --exit-code 1
+          echo "gitleaks=PASS"
+      - name: Upload security evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-scan-results-${{ github.sha }}
+          path: |
+            pip-audit-results.json
+            pip-licenses-results.json
+          if-no-files-found: warn

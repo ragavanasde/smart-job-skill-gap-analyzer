@@ -8,7 +8,13 @@ from app.models.user import Role
 
 
 def test_access_token_round_trip_and_tamper_detection():
-    token = create_token(42, "access", timedelta(minutes=5))
+    token = create_token(
+        42,
+        "access",
+        timedelta(minutes=5),
+        session_id="unbound-session",
+        security_version=0,
+    )
     assert decode_token(token, "access")["sub"] == "42"
     with pytest.raises(Exception):
         decode_token(f"{token}x", "access")

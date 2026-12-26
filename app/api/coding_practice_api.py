@@ -6,7 +6,7 @@ an external sandbox can be attached without changing the frontend contract.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import String
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,12 @@ from app.db.database import get_db
 from app.models.content import CodingQuestion
 from app.models.mock_interview import AssessmentAttempt, CodingAttempt
 from app.models.user import Role, User
-from app.services.execution_service import SUPPORTED_LANGUAGES, execution_service
+from app.services.execution_service import (
+    EXECUTION_UNAVAILABLE_MESSAGE,
+    EXECUTION_UNAVAILABLE_STATUS,
+    SUPPORTED_LANGUAGES,
+    execution_service,
+)
 from app.services.coding_practice_service import coding_practice_service
 from app.services.mock_interview_service import mock_interview_service
 
@@ -31,7 +36,14 @@ class CodeRequest(BaseModel):
 
 class SubmitRequest(BaseModel):
     attempt_id: int = Field(gt=0)
-    answers: dict[str, str] = Field(default_factory=dict)
+    answers: dict[str, str] = Field(default_factory=dict, max_length=100)
+
+    @field_validator("answers")
+    @classmethod
+    def validate_answers(cls, answers: dict[str, str]) -> dict[str, str]:
+        if any(len(key) > 20 or len(answer) > 10000 for key, answer in answers.items()):
+            raise ValueError("Assessment answers exceed the allowed size")
+        return answers
 
 
 class CodeSubmissionRequest(CodeRequest):
@@ -73,11 +85,30 @@ def recommended(topic: str | None = Query(None), skill: str | None = Query(None)
 
 @router.get("/runner-health")
 def runner_health(_: User = Depends(require_roles(Role.USER))):
-    return execution_service.health()
+    result = execution_service.health()
+    if not result.get("available"):
+        raise HTTPException(
+            status_code=503,
+            detail={"status": EXECUTION_UNAVAILABLE_STATUS, "message": EXECUTION_UNAVAILABLE_MESSAGE},
+        )
+    return result
+
+
+def _eligible_question(db: Session, question_id: int) -> CodingQuestion:
+    row = _valid_query(db).filter(CodingQuestion.id == question_id).first()
+    if not row or not row.active or not row.verified:
+        raise HTTPException(404, "Coding question not found")
+    _question(row)
+    return row
 
 
 def _execute(row: CodingQuestion, payload: CodeRequest, user: User, db: Session, include_hidden: bool) -> dict:
     result = execution_service.execute(code=payload.code, language=payload.language, public_tests=row.test_cases or [], hidden_tests=row.hidden_test_cases or [], custom_input=payload.custom_input, include_hidden=include_hidden, function_signature=row.function_signature)
+    if result.get("status") in {EXECUTION_UNAVAILABLE_STATUS, "RUNNER_ERROR"}:
+        raise HTTPException(
+            status_code=503,
+            detail={"status": EXECUTION_UNAVAILABLE_STATUS, "message": EXECUTION_UNAVAILABLE_MESSAGE},
+        )
     attempt_id = None
     if include_hidden:
         attempt = CodingAttempt(user_id=user.id, question_id=row.id, language=payload.language, code=payload.code, status=result.get("status", "RUNNER_ERROR"), runtime_ms=result.get("runtime_ms"), passed_tests=result.get("passed_tests", 0), failed_tests=result.get("failed_tests", 0), total_tests=result.get("total_tests", 0), output=result.get("output"), error_message=result.get("error") or result.get("compilation_error"), is_submission=True)
@@ -90,22 +121,19 @@ def _execute(row: CodingQuestion, payload: CodeRequest, user: User, db: Session,
 
 @router.post("/run")
 def run(payload: CodeRequest, user: User = Depends(require_roles(Role.USER)), db: Session = Depends(get_db)):
-    row = db.get(CodingQuestion, payload.question_id)
-    if not row: raise HTTPException(404, "Coding question not found")
+    row = _eligible_question(db, payload.question_id)
     return _execute(row, payload, user, db, False)
 
 
 @router.post("/custom-test")
 def custom_test(payload: CodeRequest, user: User = Depends(require_roles(Role.USER)), db: Session = Depends(get_db)):
-    row = db.get(CodingQuestion, payload.question_id)
-    if not row: raise HTTPException(404, "Coding question not found")
+    row = _eligible_question(db, payload.question_id)
     return _execute(row, payload, user, db, False)
 
 
 @router.post("/submit-code")
 def submit_code(payload: CodeSubmissionRequest, user: User = Depends(require_roles(Role.USER)), db: Session = Depends(get_db)):
-    row = db.get(CodingQuestion, payload.question_id)
-    if not row: raise HTTPException(404, "Coding question not found")
+    row = _eligible_question(db, payload.question_id)
     return _execute(row, payload, user, db, True)
 
 

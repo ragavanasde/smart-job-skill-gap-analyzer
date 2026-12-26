@@ -1,23 +1,35 @@
-# Local Coding Runner
+# Trusted Local Coding Runner
 
-The runner is a separate localhost service from FastAPI. It detects the local
-Python, Java, Node.js, and C++ runtimes, executes with fixed argument lists,
-uses a unique temporary workspace per request, applies a strict timeout, and
-removes the workspace after execution.
+This runner launches ordinary host subprocesses. It provides **no genuine
+security isolation** and must never execute candidate submissions, public
+input, or other untrusted code. Subprocess limits and ordinary containers do
+not make it a secure sandbox. A genuinely isolated execution service is
+deferred to Phase 14.
 
-Start it as a host process:
+The runner refuses startup unless all of the following are true:
+
+- `ENVIRONMENT=development`
+- `CODE_EXECUTION_ENABLED=true`
+- `UNSAFE_LOCAL_EXECUTION_ACKNOWLEDGED=true`
+- `EXECUTION_SERVICE_TOKEN` is a unique high-entropy value of at least 32
+  characters and is not a known placeholder
+
+Generate the token with an appropriate operating-system or cryptographic
+secret generator. Do not store it in source control, shell history, frontend
+configuration, logs, or documentation.
+
+Start the runner only on the literal loopback interface:
 
 ```powershell
-pip install -r runner/requirements.txt
-$env:EXECUTION_SERVICE_TOKEN='local-runner-token'
 .venv\Scripts\python.exe -m uvicorn runner.app:app --host 127.0.0.1 --port 8090
 ```
 
-Set `EXECUTION_SERVICE_URL=http://127.0.0.1:8090` and
-`EXECUTION_SERVICE_TOKEN=local-runner-token` in FastAPI's environment. Use the
-same token when starting the runner; never expose it to the frontend. Restart
-FastAPI after changing `.env` because settings are loaded at process startup.
+Configure the FastAPI process with the same opt-in flags and token plus:
 
-This is a trusted local-development runner, not a production sandbox. It does
-not provide container-level isolation, so bind it to `127.0.0.1`, do not expose
-it to the public internet, and do not accept untrusted submissions.
+```text
+EXECUTION_SERVICE_URL=http://127.0.0.1:8090
+```
+
+The backend refuses redirects and non-loopback destinations. The runner also
+rejects non-loopback clients and requires authentication for health and
+execution requests. Production deployment must keep execution disabled.

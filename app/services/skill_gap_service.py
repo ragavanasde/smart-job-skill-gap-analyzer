@@ -3,6 +3,7 @@
 from collections import Counter
 
 from app.services.technical_skills_engine import skills_engine
+from app.services.semantic_skill_matcher import semantic_skill_matcher
 
 
 class SkillGapService:
@@ -39,8 +40,19 @@ class SkillGapService:
         resume = self.normalize_skills(resume_skills)
         target = self.normalize_skills(target_skills)
         resume_keys = {self._key(skill) for skill in resume}
-        matched = [skill for skill in target if self._key(skill) in resume_keys]
-        missing = [skill for skill in target if self._key(skill) not in resume_keys]
+
+        # Step 1 — exact match
+        exact_matched = [skill for skill in target if self._key(skill) in resume_keys]
+        exact_missing = [skill for skill in target if self._key(skill) not in resume_keys]
+
+        # Compatibility call fails closed while semantic inference is disabled.
+        semantic_matched, still_missing = semantic_skill_matcher.find_semantic_matches(
+            resume, exact_missing
+        )
+
+        matched = exact_matched + semantic_matched
+        missing = still_missing
+
         description = (job_description or "").casefold()
         role_text = (role or "").casefold()
         details = []
@@ -57,15 +69,20 @@ class SkillGapService:
                 "job_market": {"jobs": market_value, "status": "AVAILABLE" if market_value is not None else "INSUFFICIENT_DATA"},
             })
         details.sort(key=lambda item: ({"HIGH": 0, "MEDIUM": 1, "LOW": 2}[item["priority"]], item["skill"].casefold()))
+
         total = len(target)
+        match_method = "semantic+exact" if semantic_matched else "exact"
         return {
             "match_percentage": round(len(matched) / total * 100, 2) if total else 0,
             "matched_skills": matched,
             "missing_skills": missing,
             "missing_skill_details": details,
+            "semantic_matches": semantic_matched,
+            "match_method": match_method,
             "explanations": {
-                "matched": "Matched because the skill appears in both the resume and target requirements.",
+                "matched": "Matched because the normalized skill appears in both the resume and target requirements.",
                 "missing": "Missing because the skill appears in the target requirements but was not detected in the resume.",
+                "semantic": "Semantic inference is disabled; deterministic exact and approved-alias matching is active.",
             },
         }
 

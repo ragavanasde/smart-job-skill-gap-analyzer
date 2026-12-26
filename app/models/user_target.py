@@ -1,7 +1,21 @@
 from datetime import UTC, datetime
 from enum import Enum
 
-from sqlalchemy import JSON, Boolean, DateTime, Enum as SqlEnum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Enum as SqlEnum,
+    Float,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.database import Base
@@ -14,6 +28,32 @@ class TargetSourceType(str, Enum):
 
 class UserTarget(Base):
     __tablename__ = "user_targets"
+    __table_args__ = (
+        CheckConstraint(
+            "company_role_id IS NULL OR company_id IS NOT NULL",
+            name="ck_user_targets_role_requires_company",
+        ),
+        ForeignKeyConstraint(
+            ("company_role_id", "company_id"),
+            ("company_roles.id", "company_roles.company_id"),
+            name="fk_user_targets_company_role_pair",
+            ondelete="SET NULL (company_role_id)",
+        ),
+        Index(
+            "uq_user_targets_one_active",
+            "user_id",
+            unique=True,
+            postgresql_where=text("is_active IS TRUE"),
+        ),
+        CheckConstraint(
+            "source_type <> 'CUSTOM' OR job_id IS NULL",
+            name="ck_r64_user_targets_source_shape",
+        ),
+        CheckConstraint(
+            "match_percentage BETWEEN 0 AND 100",
+            name="ck_r64_user_targets_match_percentage",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(
@@ -31,7 +71,7 @@ class UserTarget(Base):
         index=True,
     )
     company_id: Mapped[int | None] = mapped_column(ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
-    company_role_id: Mapped[int | None] = mapped_column(ForeignKey("company_roles.id", ondelete="SET NULL"), nullable=True, index=True)
+    company_role_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     company: Mapped[str] = mapped_column(String(255), nullable=False)
     role_title: Mapped[str] = mapped_column(String(255), nullable=False)
     location: Mapped[str | None] = mapped_column(String(255), nullable=True)

@@ -1,67 +1,23 @@
-"""LLM-powered interview answer scoring using Google Gemini API.
+"""Deterministic interview answer scoring.
 
-Falls back to the existing heuristic scorer when:
-- GEMINI_API_KEY is not configured
-- The API call fails or times out
-- The response cannot be parsed
-
-This ensures zero regression — existing behaviour is preserved unless
-the API key is explicitly set.
+External AI scoring is disabled during Phase 01 because the former provider
+path lacked the approved privacy and operational controls. Local inference is
+also prohibited. The existing explainable heuristic remains available.
 """
 
 from __future__ import annotations
 
-import json
-import logging
 import re
-
-logger = logging.getLogger(__name__)
-
-_SCORE_PROMPT = """You are an expert technical interviewer. Score the following interview answer.
-
-Question: {question}
-
-Candidate's Answer: {answer}
-
-Evaluate the answer and respond with ONLY a valid JSON object in this exact format:
-{{
-  "score": <integer 0-100>,
-  "feedback": "<one or two sentence feedback explaining the score>"
-}}
-
-Scoring guide:
-- 0-20: No relevant content or completely wrong
-- 21-49: Partially relevant but missing key concepts
-- 50-69: Addresses the question but lacks depth or examples
-- 70-85: Good answer with clear explanation
-- 86-100: Excellent answer with concepts, reasoning, and examples
-"""
 
 
 class LLMScoringService:
     def __init__(self) -> None:
         self._client = None
-        self._available: bool | None = None
+        self._available = False
 
     def _load(self) -> bool:
-        if self._available is not None:
-            return self._available
-        try:
-            from app.core.config import settings
-            api_key = getattr(settings, "GEMINI_API_KEY", "")
-            if not api_key:
-                self._available = False
-                logger.info("LLM scoring disabled: GEMINI_API_KEY not set, using heuristic fallback.")
-                return False
-            import google.generativeai as genai  # type: ignore
-            genai.configure(api_key=api_key)
-            self._client = genai.GenerativeModel("gemini-1.5-flash")
-            self._available = True
-            logger.info("LLM scoring enabled via Gemini API.")
-        except Exception as exc:
-            self._available = False
-            logger.warning("LLM scoring unavailable: %s", exc)
-        return self._available  # type: ignore[return-value]
+        """Remain unavailable without importing a provider SDK."""
+        return False
 
     def score_answer(self, question: str, answer: str) -> tuple[int, str]:
         """
@@ -71,22 +27,7 @@ class LLMScoringService:
         if not answer or not answer.strip():
             return 0, "No answer was provided."
 
-        if not self._load() or self._client is None:
-            return self._heuristic_score(question, answer)
-
-        try:
-            prompt = _SCORE_PROMPT.format(question=question.strip(), answer=answer.strip())
-            response = self._client.generate_content(prompt)
-            text = response.text.strip()
-            # Strip markdown code fences if present
-            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.MULTILINE).strip()
-            data = json.loads(text)
-            score = max(0, min(100, int(data["score"])))
-            feedback = str(data.get("feedback", "")).strip() or self._feedback_for_score(score)
-            return score, feedback
-        except Exception as exc:
-            logger.warning("LLM scoring failed, using heuristic fallback: %s", exc)
-            return self._heuristic_score(question, answer)
+        return self._heuristic_score(question, answer)
 
     @staticmethod
     def _heuristic_score(question: str, answer: str) -> tuple[int, str]:
@@ -141,7 +82,7 @@ class LLMScoringService:
 
     @property
     def available(self) -> bool:
-        return self._load()
+        return False
 
 
 llm_scoring_service = LLMScoringService()

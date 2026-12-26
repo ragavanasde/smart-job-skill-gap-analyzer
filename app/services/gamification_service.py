@@ -6,7 +6,9 @@ from sqlalchemy.orm import Session
 
 from app.models.gamification import Achievement, GamificationEvent, UserBadge, UserGamification
 from app.models.learning_progress import LearningProgress
+from app.models.user import User
 from app.roadmap.reward_system import BADGES, XP_RULES, get_level, next_level
+from app.services.learning_roadmap_integrity import canonical_progress_items
 
 
 class GamificationService:
@@ -14,7 +16,12 @@ class GamificationService:
         self.db = db
 
     def get_or_create_state(self, user_id: int) -> UserGamification:
-        state = self.db.query(UserGamification).filter_by(user_id=user_id).first()
+        # The user row is the global serialization point for progress, rewards,
+        # goal counters, badges, and achievements across all of their roadmaps.
+        user = self.db.query(User).filter_by(id=user_id).with_for_update().first()
+        if user is None:
+            raise LookupError("User not found")
+        state = self.db.query(UserGamification).filter_by(user_id=user_id).with_for_update().first()
         if state is None:
             state = UserGamification(user_id=user_id)
             self.db.add(state)
@@ -131,7 +138,7 @@ class GamificationService:
         return sum(bool(rows) and all(item.status == "completed" for item in rows) for rows in groups.values())
 
     def _learning_items(self, user_id: int) -> list[LearningProgress]:
-        return self.db.query(LearningProgress).filter_by(user_id=user_id).all()
+        return canonical_progress_items(self.db, user_id)
 
     @staticmethod
     def _badge_dict(item: UserBadge) -> dict[str, Any]:

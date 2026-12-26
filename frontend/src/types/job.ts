@@ -8,7 +8,17 @@ export interface Job {
     url: string;
     description?: string;
     status: "ACTIVE" | "INACTIVE";
-    posted_date: string;
+    posted_date: string | null;
+    ingested_at: string;
+    source_updated_at: string | null;
+    last_seen_at: string | null;
+    source_status: "ACTIVE" | "INACTIVE" | "CLOSED" | "EXPIRED" | "REMOVED" | null;
+    source: {
+        key: string;
+        name: string;
+        attribution_url: string | null;
+    } | null;
+    employer_publication_id: string | null;
     match_percentage: number;
     matched_skills: string[];
     missing_skills: string[];

@@ -5,9 +5,11 @@ from sqlalchemy.orm import Session
 from app.core.security import get_current_user
 from app.db.database import get_db
 from app.models.job import Job, JobStatus
+from app.models.employer_job import EmployerJobPublication
 from app.models.resume_history import ResumeHistory
 from app.models.user import User
 from app.services.job_match_service import JobMatchService
+from app.services.job_visibility_service import candidate_visible_jobs
 
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
@@ -16,7 +18,7 @@ router = APIRouter(prefix="/jobs", tags=["Jobs"])
 def _resume_skills(db: Session, user_id: int) -> list[str]:
     history = (
         db.query(ResumeHistory)
-        .filter(ResumeHistory.user_id == user_id)
+        .filter(ResumeHistory.user_id == user_id, ResumeHistory.available())
         .order_by(ResumeHistory.uploaded_at.desc())
         .first()
     )
@@ -25,7 +27,13 @@ def _resume_skills(db: Session, user_id: int) -> list[str]:
     return [skill.strip() for skill in history.extracted_skills.split(",") if skill.strip()]
 
 
-def _job_response(job: Job, match: dict) -> dict:
+def _job_response(job: Job, match: dict, publication_id: object | None = None) -> dict:
+    source_record = max(
+        job.source_records,
+        key=lambda record: record.last_seen_at,
+        default=None,
+    )
+    source = source_record.source if source_record is not None else None
     return {
         "id": job.id,
         "title": job.title,
@@ -36,7 +44,29 @@ def _job_response(job: Job, match: dict) -> dict:
         "url": job.url,
         "description": job.description,
         "status": job.status.value,
-        "posted_date": job.created_at,
+        "posted_date": (
+            source_record.source_posted_at if source_record is not None else None
+        ),
+        "ingested_at": job.created_at,
+        "source_updated_at": (
+            source_record.source_updated_at if source_record is not None else None
+        ),
+        "last_seen_at": (
+            source_record.last_seen_at if source_record is not None else None
+        ),
+        "source_status": (
+            source_record.source_status if source_record is not None else None
+        ),
+        "source": (
+            {
+                "key": source.source_key,
+                "name": source.display_name,
+                "attribution_url": source.attribution_url,
+            }
+            if source is not None
+            else None
+        ),
+        "employer_publication_id": publication_id,
         "match_percentage": match["match_percentage"],
         "matched_skills": match["matched_skills"],
         "missing_skills": match["missing_skills"],
@@ -59,7 +89,7 @@ def get_jobs(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Job)
+    query = candidate_visible_jobs(db.query(Job))
     if status != "ALL":
         query = query.filter(Job.status == JobStatus(status) if status in JobStatus._value2member_map_ else JobStatus.ACTIVE)
 
@@ -90,6 +120,16 @@ def get_jobs(
     matcher = JobMatchService()
     resume_skills = _resume_skills(db, user.id)
     matches = [matcher.match_job(resume_skills, job) for job in jobs]
+    publication_ids = {
+        job_id: public_id
+        for job_id, public_id in (
+            db.query(EmployerJobPublication.job_id, EmployerJobPublication.public_id)
+            .filter(EmployerJobPublication.job_id.in_([job.id for job in jobs]))
+            .all()
+            if jobs
+            else []
+        )
+    }
     if sort == "match":
         pairs = sorted(zip(jobs, matches), key=lambda pair: pair[1]["match_percentage"], reverse=True)
     else:
@@ -104,5 +144,8 @@ def get_jobs(
         "total_pages": total_pages,
         "has_next": page < total_pages,
         "has_previous": page > 1,
-        "jobs": [_job_response(job, match) for job, match in pairs],
+        "jobs": [
+            _job_response(job, match, publication_ids.get(job.id))
+            for job, match in pairs
+        ],
     }

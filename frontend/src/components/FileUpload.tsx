@@ -9,14 +9,14 @@ export default function FileUpload({ onFileSelected }: Props) {
         <Button
             variant="contained"
             component="label"
-            aria-label="Choose a PDF or Word resume file"
+            aria-label="Choose a PDF resume file"
         >
             Select Resume
 
             <input
                 hidden
                 type="file"
-                accept=".pdf,.doc,.docx"
+                accept=".pdf,application/pdf"
                 onChange={(e) => {
                     const file = e.target.files?.[0];
 

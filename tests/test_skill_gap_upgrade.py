@@ -1,4 +1,5 @@
 from app.services.skill_gap_service import SkillGapService
+from tests.synthetic_identity import SYNTHETIC_PASSWORD_HASH
 
 
 def test_taxonomy_aliases_are_canonical_and_duplicate_free():
@@ -44,7 +45,7 @@ def test_authenticated_active_target_skill_gap_endpoint_returns_integrated_recom
     from fastapi.testclient import TestClient
     from sqlalchemy.orm import Session
 
-    from app.core.security import create_token
+    from tests.session_helpers import create_access_token
     from app.db.database import engine
     from app.main import app
     from app.models.resume_history import ResumeHistory
@@ -52,13 +53,13 @@ def test_authenticated_active_target_skill_gap_endpoint_returns_integrated_recom
     from app.models.user_target import TargetSourceType, UserTarget
 
     with Session(engine) as db:
-        user = User(full_name="Skill Gap API User", email="skill-gap-api@example.test", password_hash="unused", role=Role.USER, is_active=True)
+        user = User(full_name="Skill Gap API User", email="skill-gap-api@example.test", password_hash=SYNTHETIC_PASSWORD_HASH, role=Role.USER, is_active=True)
         db.add(user); db.flush()
         db.add(UserTarget(user_id=user.id, source_type=TargetSourceType.CUSTOM, company="Example", role_title="Backend Developer", job_description="Python FastAPI Docker", matched_skills=["Python"], missing_skills=["Docker"], is_active=True))
         db.add(ResumeHistory(user_id=user.id, filename="resume.pdf", extracted_skills="Python,FastAPI", recommended_jobs=0))
         db.commit(); user_id = user.id
 
-    token = create_token(user_id, "access", timedelta(minutes=5))
+    token = create_access_token(user_id)
     with TestClient(app) as client:
         response = client.get("/targets/active/skill-gap", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200
@@ -67,4 +68,7 @@ def test_authenticated_active_target_skill_gap_endpoint_returns_integrated_recom
     assert "learning_recommendations" in response.json()
 
     with Session(engine) as db:
+        from tests.session_helpers import remove_default_r13_subject_states
+
+        remove_default_r13_subject_states(db.connection(), [user_id])
         db.delete(db.get(User, user_id)); db.commit()

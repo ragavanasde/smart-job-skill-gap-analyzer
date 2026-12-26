@@ -6,6 +6,8 @@ from app.core.security import get_current_user, require_roles
 from app.db.database import get_db
 from app.models.resume_history import ResumeHistory
 from app.models.user import Role, User
+from app.services.authentication_session_service import revoke_all_user_sessions
+from app.services.mfa_step_up_service import require_recent_totp_admin_target
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -14,7 +16,7 @@ class ProfileUpdate(BaseModel):
 
 @router.get("/me/profile")
 def profile(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return {"id": user.id, "full_name": user.full_name, "email": user.email, "role": user.role.value, "joined_date": user.created_at, "last_login": user.last_login, "uploaded_resume_count": db.query(ResumeHistory).filter_by(user_id=user.id).count()}
+    return {"id": user.id, "full_name": user.full_name, "email": user.email, "role": user.role.value, "joined_date": user.created_at, "last_login": user.last_login, "uploaded_resume_count": db.query(ResumeHistory).filter(ResumeHistory.user_id == user.id, ResumeHistory.available()).count()}
 
 @router.patch("/me")
 def update_profile(data: ProfileUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -26,9 +28,12 @@ def list_users(_: User = Depends(require_roles(Role.ADMIN)), db: Session = Depen
     return [{"id": u.id, "full_name": u.full_name, "email": u.email, "role": u.role.value, "is_active": u.is_active, "created_at": u.created_at} for u in db.query(User).order_by(User.created_at.desc()).all()]
 
 @router.post("/{user_id}/deactivate")
-def deactivate(user_id: int, admin: User = Depends(require_roles(Role.ADMIN)), db: Session = Depends(get_db)):
-    user = db.get(User, user_id)
+def deactivate(user_id: int, admin: User = Depends(require_recent_totp_admin_target), db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not user: raise HTTPException(404, "User not found")
     if user.id == admin.id: raise HTTPException(400, "Administrators cannot deactivate themselves")
-    user.is_active = False; db.commit()
+    if user.is_active:
+        user.is_active = False
+        revoke_all_user_sessions(db, user)
+    db.commit()
     return {"status": "deactivated"}

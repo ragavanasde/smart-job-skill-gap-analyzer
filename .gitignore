@@ -1,6 +1,13 @@
-.env
-.env.*
-!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+credentials*.json
+service-account*.json
 .venv/
 __pycache__/
 *.py[cod]
@@ -11,4 +18,7 @@ frontend/dist/
 frontend/.vercel/
 frontend/build_output.txt
 frontend/final_build.txt
+frontend/playwright-report/
+frontend/test-results/
+.sjsg-e2e/
 .idea/

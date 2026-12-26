@@ -3,21 +3,68 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from collections import Counter
 
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func
 
 from app.core.security import create_token
+from tests.session_helpers import create_access_token
 from app.db.database import SessionLocal
 from app.main import app
 from app.models.company_intelligence import StartupInformation
-from app.models.user import User
+from app.models.user import Role, User
 from app.services.company_intelligence_service import CompanyIntelligenceService
+from tests.synthetic_identity import SYNTHETIC_PASSWORD_HASH
+
+
+@pytest.fixture(scope="module", autouse=True)
+def isolated_startup_records():
+    """Create deterministic startup data without depending on a developer DB."""
+    with SessionLocal() as db:
+        db.add(
+            User(
+                full_name="Startup Quality User",
+                email="startup-quality@example.test",
+                password_hash=SYNTHETIC_PASSWORD_HASH,
+                role=Role.USER,
+                is_active=True,
+            )
+        )
+        db.add(
+            StartupInformation(
+                name="Phase 01-C Chennai Startup",
+                industry="Technology",
+                location="Chennai",
+                funding_stage="Seed",
+                website_url="https://startup.example",
+                careers_url="https://startup.example/careers",
+                description="Disposable integration-test startup.",
+                source_url="https://startup.example/about",
+                source_name="phase-01-c-test",
+                last_verified_at=datetime.now(UTC),
+                verification_status="verified",
+            )
+        )
+        db.commit()
+
+    yield
+
+    with SessionLocal() as db:
+        db.query(StartupInformation).filter(
+            StartupInformation.source_name == "phase-01-c-test"
+        ).delete(synchronize_session=False)
+        from tests.session_helpers import remove_default_r13_subject_states_by_email
+
+        remove_default_r13_subject_states_by_email(db.connection(), "startup-quality@example.test")
+        db.query(User).filter(User.email == "startup-quality@example.test").delete(
+            synchronize_session=False
+        )
+        db.commit()
 
 
 def _user_headers() -> dict[str, str]:
     with SessionLocal() as db:
         user_id = db.query(User.id).filter(User.role == "USER").order_by(User.id).first()[0]
-    return {"Authorization": f"Bearer {create_token(user_id, 'access', timedelta(minutes=5))}"}
+    return {"Authorization": f"Bearer {create_access_token(user_id)}"}
 
 
 def test_startup_list_and_search_are_database_backed():
@@ -74,10 +121,14 @@ def test_startup_open_role_count_and_hiring_status_use_actual_job_evidence():
     service = CompanyIntelligenceService()
     hiring = service._startup_payload(startup, (3, 2))
     not_hiring = service._startup_payload(startup, (3, 0))
+    startup.open_positions = None
+    unavailable = service._startup_payload(startup, None)
     assert hiring["open_roles"] == 2
     assert hiring["hiring_status"] == "Hiring"
     assert not_hiring["open_roles"] == 0
     assert not_hiring["hiring_status"] == "Not currently hiring"
+    assert unavailable["open_roles"] is None
+    assert unavailable["hiring_status"] == "Check careers page"
     assert hiring["verified"] is True
 
 

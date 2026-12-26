@@ -1,0 +1,127 @@
+services:
+  postgres:
+    image: postgres:15.5-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB for this disposable stack}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER for this disposable stack}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD for this disposable stack}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    volumes:
+      - r14-postgres:/var/lib/postgresql/data
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /srv/app
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL explicitly}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY outside the repository}
+      FRONTEND_URL: ${FRONTEND_URL:?Set FRONTEND_URL explicitly}
+      BACKEND_URL: ${BACKEND_URL:?Set BACKEND_URL explicitly}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS explicitly}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-127.0.0.1/32}
+      R14_AUTO_MIGRATE: ${R14_AUTO_MIGRATE:-false}
+      # Test Mode is opt-in and process-scoped.  Empty/default values keep
+      # local and production-like stacks offline; enabling it requires the
+      # complete settings validated by app.core.config.
+      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-offline}
+      RAZORPAY_TEST_MODE_ENABLED: ${RAZORPAY_TEST_MODE_ENABLED:-false}
+      RAZORPAY_API_BASE_URL: ${RAZORPAY_API_BASE_URL:-https://api.razorpay.com}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+      RAZORPAY_PLAN_MAP: ${RAZORPAY_PLAN_MAP:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    ports:
+      - "127.0.0.1:8000:8000"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1g
+
+  worker:
+    # The worker is opt-in until an audited handler registry is supplied.  It
+    # shares the API image but never publishes a host port or runs migrations.
+    profiles: ["worker"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    working_dir: /srv/app
+    command: ["python", "-m", "scripts.durable_worker"]
+    stop_grace_period: 20s
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL explicitly}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY outside the repository}
+      FRONTEND_URL: ${FRONTEND_URL:?Set FRONTEND_URL explicitly}
+      BACKEND_URL: ${BACKEND_URL:?Set BACKEND_URL explicitly}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS explicitly}
+      R14_WORKER_OWNER: ${R14_WORKER_OWNER:-r14-worker}
+      # The process validates this at startup.  A blank default keeps inactive
+      # Compose profiles renderable without ever enabling an unreviewed worker.
+      R14_WORKER_HANDLER_MODULE: ${R14_WORKER_HANDLER_MODULE:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid,nodev
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+
+  frontend:
+    build:
+      context: frontend
+      dockerfile: Dockerfile
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      # nginx-unprivileged uses UID/GID 101.  /tmp is deliberately a sticky
+      # temp directory; cache/run mounts are owner-bound and non-executable.
+      - /tmp:size=32m,mode=1777,noexec,nosuid,nodev
+      - /var/cache/nginx:size=16m,uid=101,gid=101,mode=0750,noexec,nosuid,nodev
+      - /var/run:size=1m,uid=101,gid=101,mode=0750,noexec,nosuid,nodev
+    ports:
+      - "127.0.0.1:8080:8080"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+
+volumes:
+  r14-postgres:

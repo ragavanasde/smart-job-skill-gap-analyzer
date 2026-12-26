@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from app.models.company_intelligence import StartupInformation
@@ -17,6 +17,16 @@ class FakeSource:
 
 def session_for_startups():
     engine = create_engine("sqlite:///:memory:")
+
+    @event.listens_for(engine, "connect")
+    def register_postgresql_btrim(dbapi_connection, _connection_record):
+        dbapi_connection.create_function(
+            "btrim",
+            1,
+            lambda value: value.strip(" ") if value is not None else None,
+            deterministic=True,
+        )
+
     StartupInformation.__table__.create(engine)
     return engine, Session(engine)
 

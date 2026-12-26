@@ -17,9 +17,12 @@ import {
 } from "@mui/material";
 import { useEffect, useState } from "react";
 
-import roadmapService from "../services/roadmapService";
 import type { RoadmapResponse } from "../services/roadmapService";
 import { useWorkflow } from "../contexts/WorkflowContext";
+import CandidateWorkflow from "../components/CandidateWorkflow";
+import { EmptyState, ErrorState, LoadingState } from "../components/PageState";
+import LearningRecommendationsPanel from "../components/LearningRecommendationsPanel";
+import { safeExternalUrl } from "../utils/externalUrl";
 
 function textForTopic(topic: string | { title?: string; name?: string; description?: string }) {
     return typeof topic === "string" ? topic : topic.title || topic.name || "Unnamed Topic";
@@ -31,32 +34,22 @@ function descriptionForTopic(topic: string | { title?: string; name?: string; de
 
 export default function Roadmap() {
     const location = useLocation();
-    const { learningPlan, setLearningPlan, activeTarget } = useWorkflow();
+    const { learningPlan, setLearningPlan, activeTarget, roadmapProgress, targetReady } = useWorkflow();
     const [roadmap, setRoadmap] = useState<RoadmapResponse | null>(learningPlan);
     const [error, setError] = useState<string | null>(null);
 
-    async function loadRoadmap(data: unknown) {
-        setError(null);
-        try {
-            const result = await roadmapService.generate(data);
-            setRoadmap(result);
-            setLearningPlan(result);
-        } catch (requestError) {
-            setError(requestError instanceof Error ? requestError.message : "Failed to load roadmap.");
-        }
-    }
-
     useEffect(() => {
-        if (location.state) {
+        if (location.state && targetReady) {
             const state = location.state as RoadmapResponse;
-            if (state?.roadmap_id && state?.roadmap) {
+            if (state?.roadmap_id && state?.roadmap && state.roadmap_id === activeTarget?.roadmap_id) {
                 setRoadmap(state);
                 setLearningPlan(state);
+                setError(null);
                 return;
             }
-            void loadRoadmap(location.state);
+            setError("This roadmap does not match your current active target.");
         }
-    }, [location.state]);
+    }, [activeTarget?.roadmap_id, location.state, setLearningPlan, targetReady]);
 
     useEffect(() => {
         if (!location.state && learningPlan) {
@@ -64,22 +57,14 @@ export default function Roadmap() {
         }
     }, [learningPlan, location.state]);
 
-    if (!roadmap) {
-        return (
-            <Box display="flex" justifyContent="center" alignItems="center" minHeight="70vh">
-                <Stack spacing={2} alignItems="center" sx={{ px: 2, maxWidth: 480, textAlign: "center" }}>
-                    <Typography variant="h5" fontWeight={700}>No roadmap yet</Typography>
-                    <Typography color="text.secondary">
-                        Choose a scraped job or paste a custom job description to generate your plan.
-                    </Typography>
-                    {error && <Alert severity="error" sx={{ width: "100%" }}>{error}</Alert>}
-                    <Button component={RouterLink} to="/jobs" variant="contained">
-                        Choose Target
-                    </Button>
-                </Stack>
-            </Box>
-        );
-    }
+    if (!targetReady) return <LoadingState label="Loading your active target and roadmap" />;
+    if (!roadmap && error) return <ErrorState message={error} />;
+    if (!roadmap) return (
+        <Stack spacing={3}>
+            <EmptyState title="No roadmap yet" description="Choose a listed job or provide a job description to generate your plan." action={<Button component={RouterLink} to="/jobs" variant="contained">Choose target</Button>} />
+            <LearningRecommendationsPanel scopeKey="no-active-target" />
+        </Stack>
+    );
 
     return (
         <Box maxWidth={1200} mx="auto" mt={4} px={2}>
@@ -100,7 +85,13 @@ export default function Roadmap() {
                 {roadmap.role}
             </Typography>
 
-            <Card>
+            <CandidateWorkflow activeTarget={activeTarget} hasRoadmap progress={roadmapProgress} />
+
+            <LearningRecommendationsPanel
+                scopeKey={activeTarget ? `${activeTarget.id}:${activeTarget.roadmap_id || "no-roadmap"}` : "no-active-target"}
+            />
+
+            <Card sx={{ mt: 3 }}>
                 <CardContent>
                     <Typography variant="h6">Job Match</Typography>
                     <LinearProgress
@@ -168,7 +159,7 @@ export default function Roadmap() {
                                 {skill.resources.map((resource) => (
                                     <ListItem key={`${resource.type}-${resource.title}`}>
                                         <ListItemText
-                                            primary={<MuiLink href={resource.url} target="_blank" rel="noopener noreferrer">{resource.title}</MuiLink>}
+                                            primary={safeExternalUrl(resource.url) ? <MuiLink href={safeExternalUrl(resource.url) || undefined} target="_blank" rel="noopener noreferrer">{resource.title}</MuiLink> : `${resource.title} (link unavailable)`}
                                             secondary={resource.type}
                                         />
                                     </ListItem>

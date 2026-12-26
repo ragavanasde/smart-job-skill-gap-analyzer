@@ -18,6 +18,8 @@ from app.models.resume_history import ResumeHistory
 from app.models.user_target import UserTarget
 from app.jobs.job_skill_extractor import JobSkillExtractor
 from app.services.skill_gap_service import skill_gap_service
+from app.services.learning_roadmap_integrity import canonical_progress_items
+from app.services.job_visibility_service import candidate_visible_jobs
 
 
 CAREER_PATHS = {
@@ -66,7 +68,9 @@ class CareerGPSService:
             .order_by(UserTarget.updated_at.desc())
             .first()
         )
-        jobs = self.db.query(Job).filter(Job.status == JobStatus.ACTIVE).all()
+        jobs = candidate_visible_jobs(self.db.query(Job)).filter(
+            Job.status == JobStatus.ACTIVE
+        ).all()
         demand = Counter()
         job_skills: dict[int, set[str]] = {}
         for job in jobs:
@@ -74,7 +78,7 @@ class CareerGPSService:
             job_skills[job.id] = skills
             demand.update(skills)
 
-        progress_items = self.db.query(LearningProgress).filter_by(user_id=user_id).all()
+        progress_items = canonical_progress_items(self.db, user_id)
         if active_target:
             progress_items = [item for item in progress_items if active_target.roadmap_id and item.roadmap_id == active_target.roadmap_id]
         completed_items = [item for item in progress_items if item.status == "completed"]
@@ -319,7 +323,7 @@ class CareerGPSService:
         return self.get_dashboard(user_id)
 
     def _resume_skills(self, user_id: int) -> set[str]:
-        resume = self.db.query(ResumeHistory).filter_by(user_id=user_id).order_by(ResumeHistory.uploaded_at.desc()).first()
+        resume = self.db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id, ResumeHistory.available()).order_by(ResumeHistory.uploaded_at.desc()).first()
         if not resume or not resume.extracted_skills:
             return set()
         return {_normalize(skill) for skill in resume.extracted_skills.split(",") if skill.strip()}
@@ -364,7 +368,7 @@ class CareerGPSService:
 
     def _timeline(self, user_id: int, items: list[LearningProgress]) -> list[dict[str, Any]]:
         events = [{"date": item.updated_at.isoformat(), "type": "learning", "title": f"{item.status.replace('_', ' ').title()}: {item.skill_key}", "detail": item.item_type} for item in sorted(items, key=lambda row: row.updated_at, reverse=True)[:8]]
-        resumes = self.db.query(ResumeHistory).filter_by(user_id=user_id).order_by(ResumeHistory.uploaded_at.desc()).limit(3).all()
+        resumes = self.db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id, ResumeHistory.available()).order_by(ResumeHistory.uploaded_at.desc()).limit(3).all()
         events.extend({"date": resume.uploaded_at.isoformat(), "type": "resume", "title": "Resume analyzed", "detail": resume.filename} for resume in resumes)
         return sorted(events, key=lambda event: event["date"], reverse=True)[:10]
 

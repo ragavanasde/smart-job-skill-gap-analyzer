@@ -1,11 +1,12 @@
 from datetime import UTC, datetime
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from app.models.job import Job
 from app.models.company import Company
 from app.models.company_intelligence import CompanyRole, CompanySelectionProcess
 from app.models.job_application import ApplicationStageHistory, ApplicationTimeline, JobApplication
 from app.repositories.job_application_repository import JobApplicationRepository
+from app.services.job_visibility_service import candidate_visible_job
 
 ALLOWED_STATUS = {"Applied", "In Progress", "Shortlisted", "Interview", "Offer", "Accepted", "Rejected", "Withdrawn", "Resume Shortlisted", "Online Assessment", "Assessment Passed", "Technical Interview", "Technical Round 2", "Managerial Interview", "HR Interview", "Offer Received", "Reviewing", "Technical Round", "HR Round"}
 STATUS_PROGRESS = {"Applied": 10, "In Progress": 30, "Reviewing": 30, "Resume Shortlisted": 35, "Shortlisted": 35, "Online Assessment": 45, "Assessment Passed": 55, "Interview": 65, "Technical Round": 65, "Technical Interview": 65, "Technical Round 2": 70, "Managerial Interview": 75, "HR Round": 80, "HR Interview": 80, "Offer": 90, "Offer Received": 90, "Accepted": 100, "Rejected": 100, "Withdrawn": 100}
@@ -13,13 +14,28 @@ STATUS_PROGRESS = {"Applied": 10, "In Progress": 30, "Reviewing": 30, "Resume Sh
 class JobApplicationService:
     def __init__(self): self.repository = JobApplicationRepository()
     def apply_for_job(self, db: Session, user_id: int, job_id: int, notes: str | None = None):
-        job = db.get(Job, job_id)
+        job = candidate_visible_job(db, job_id=job_id)
         if not job: raise HTTPException(status_code=404, detail="Job not found.")
         if self.repository.already_applied(db, user_id, job_id): raise HTTPException(status_code=400, detail="You have already applied for this job.")
         company = db.query(Company).filter(Company.name == job.company).first()
         role = db.query(CompanyRole).filter_by(company_id=company.id, title=job.title).first() if company else None
         item = JobApplication(user_id=user_id, job_id=job_id, source_type="scraped", company_id=company.id if company else None, company_role_id=role.id if role else None, status="Applied", notes=notes)
-        db.add(item); db.flush(); self._record(db, item, None, "Applied", user_id, notes); db.commit(); db.refresh(item); return self._serialize(item, db)
+        db.add(item)
+        try:
+            db.flush()
+            self._record(db, item, None, "Applied", user_id, notes)
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+            if constraint == "uq_job_applications_scraped_identity":
+                raise HTTPException(
+                    status_code=400,
+                    detail="You have already applied for this job.",
+                ) from exc
+            raise
+        db.refresh(item)
+        return self._serialize(item, db)
     def create_custom_application(self, db: Session, user_id: int, data):
         self._valid(data.status); item = JobApplication(user_id=user_id, source_type="custom", status=data.status, notes=data.notes, applied_at=data.applied_at or datetime.now(UTC), interview_date=data.interview_date, custom_company_name=data.company_name.strip(), custom_job_title=data.job_title.strip(), custom_location=data.location.strip() if data.location else None, custom_job_url=data.job_url.strip() if data.job_url else None)
         db.add(item); db.flush(); self._record(db, item, None, data.status, user_id, data.notes); db.commit(); db.refresh(item); return self._serialize(item, db)

@@ -6,7 +6,7 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist']),
+  globalIgnores(['dist', 'playwright-report', 'test-results']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
@@ -25,6 +25,17 @@ export default defineConfig([
       // Legacy API payloads still contain a few untyped provider-specific fields.
       // Runtime boundaries validate them before they are rendered.
       '@typescript-eslint/no-explicit-any': 'off',
+    },
+  },
+  {
+    files: ['e2e/**/*.ts', 'playwright.config.ts'],
+    languageOptions: {
+      globals: { ...globals.node, ...globals.browser },
+    },
+    rules: {
+      // Playwright fixture callbacks receive a function named `use`; it is not
+      // a React hook.
+      'react-hooks/rules-of-hooks': 'off',
     },
   },
 ])

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class MockInterviewStart(BaseModel):
@@ -19,7 +19,14 @@ class AssessmentStart(BaseModel):
 
 
 class AssessmentSubmit(BaseModel):
-    answers: dict[str, str] = {}
+    answers: dict[str, str] = Field(default_factory=dict, max_length=100)
+
+    @field_validator("answers")
+    @classmethod
+    def validate_answers(cls, answers: dict[str, str]) -> dict[str, str]:
+        if any(len(key) > 20 or len(answer) > 10000 for key, answer in answers.items()):
+            raise ValueError("Assessment answers exceed the allowed size")
+        return answers
 
 
 class ContentFilter(BaseModel):

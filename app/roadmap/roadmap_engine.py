@@ -28,7 +28,7 @@ class RoadmapEngine:
                 {
                     "company": company.strip().casefold(),
                     "role": role.strip().casefold(),
-                    "skills": [item["skill_key"] for item in roadmap],
+                    "roadmap": roadmap,
                 },
                 sort_keys=True,
             ).encode("utf-8")

@@ -1,6 +1,18 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.database import Base
@@ -8,6 +20,13 @@ from app.db.database import Base
 
 class CompanyRole(Base):
     __tablename__ = "company_roles"
+    __table_args__ = (
+        UniqueConstraint("id", "company_id", name="uq_company_roles_id_company"),
+        CheckConstraint(
+            "btrim(title) <> ''",
+            name="ck_r64_company_roles_title_nonblank",
+        ),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(150), index=True)
@@ -18,6 +37,12 @@ class CompanyRole(Base):
 
 class CompanyLocation(Base):
     __tablename__ = "company_locations"
+    __table_args__ = (
+        CheckConstraint(
+            "btrim(city) <> '' AND btrim(country) <> ''",
+            name="ck_r64_company_locations_nonblank",
+        ),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
     city: Mapped[str] = mapped_column(String(120), index=True)
@@ -28,8 +53,14 @@ class CompanyLocation(Base):
 
 class CompanyPreparation(Base):
     __tablename__ = "company_preparation"
+    __table_args__ = (
+        CheckConstraint(
+            "learning_order >= 1",
+            name="ck_r64_company_preparation_order",
+        ),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    company_role_id: Mapped[int | None] = mapped_column(ForeignKey("company_roles.id", ondelete="CASCADE"), nullable=True, index=True)
+    company_role_id: Mapped[int] = mapped_column(ForeignKey("company_roles.id", ondelete="CASCADE"), nullable=False, index=True)
     topic: Mapped[str] = mapped_column(String(200))
     category: Mapped[str] = mapped_column(String(80))
     learning_order: Mapped[int] = mapped_column(Integer, default=1)
@@ -39,6 +70,12 @@ class CompanyPreparation(Base):
 
 class CompanySelectionProcess(Base):
     __tablename__ = "company_selection_process"
+    __table_args__ = (
+        CheckConstraint(
+            "round_number >= 1",
+            name="ck_r64_company_selection_round",
+        ),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     company_role_id: Mapped[int] = mapped_column(ForeignKey("company_roles.id", ondelete="CASCADE"), index=True)
     round_number: Mapped[int] = mapped_column(Integer)
@@ -57,6 +94,12 @@ class CompanySelectionProcess(Base):
 
 class CompanySkill(Base):
     __tablename__ = "company_skills"
+    __table_args__ = (
+        CheckConstraint(
+            "btrim(skill) <> ''",
+            name="ck_r64_company_skills_skill_nonblank",
+        ),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id", ondelete="CASCADE"), index=True)
     skill: Mapped[str] = mapped_column(String(120), index=True)
@@ -99,6 +142,16 @@ class CompanyInsight(Base):
 
 class StartupInformation(Base):
     __tablename__ = "startup_information"
+    __table_args__ = (
+        CheckConstraint(
+            "btrim(name) <> ''",
+            name="ck_r64_startups_name_nonblank",
+        ),
+        CheckConstraint(
+            "open_positions IS NULL OR open_positions >= 0",
+            name="ck_r64_startups_open_positions",
+        ),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(150), unique=True, index=True)
     industry: Mapped[str] = mapped_column(String(150), index=True)
@@ -144,7 +197,52 @@ class StartupFunding(Base):
 
 class StartupRole(Base):
     __tablename__ = "startup_roles"
+    __table_args__ = (
+        CheckConstraint(
+            "btrim(title) <> ''",
+            name="ck_r64_startup_roles_title_nonblank",
+        ),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     startup_id: Mapped[int] = mapped_column(ForeignKey("startup_information.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(200), index=True)
     is_open: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+Index(
+    "uq_company_roles_company_normalized_title",
+    CompanyRole.company_id,
+    func.lower(func.btrim(CompanyRole.title)),
+    unique=True,
+)
+Index(
+    "uq_company_locations_company_normalized_location",
+    CompanyLocation.company_id,
+    func.lower(func.btrim(CompanyLocation.city)),
+    func.lower(func.btrim(func.coalesce(CompanyLocation.state, ""))),
+    func.lower(func.btrim(CompanyLocation.country)),
+    unique=True,
+)
+Index(
+    "uq_company_selection_role_round",
+    CompanySelectionProcess.company_role_id,
+    CompanySelectionProcess.round_number,
+    unique=True,
+)
+Index(
+    "uq_company_skills_company_normalized_skill",
+    CompanySkill.company_id,
+    func.lower(func.btrim(CompanySkill.skill)),
+    unique=True,
+)
+Index(
+    "uq_startup_information_normalized_name",
+    func.lower(func.btrim(StartupInformation.name)),
+    unique=True,
+)
+Index(
+    "uq_startup_roles_startup_normalized_title",
+    StartupRole.startup_id,
+    func.lower(func.btrim(StartupRole.title)),
+    unique=True,
+)

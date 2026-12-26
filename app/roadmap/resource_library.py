@@ -8,6 +8,7 @@ Includes dynamic fallback handling for unknown skills.
 from typing import Any, Dict, List
 
 from app.roadmap.roadmap_defaults import get_unknown_resources
+from app.services.learning_resource_policy import canonical_learning_url
 
 RESOURCE_LIBRARY: Dict[str, List[Dict[str, str]]] = {
     # 1. PROGRAMMING LANGUAGES
@@ -190,5 +191,10 @@ def get_fallback_resources(skill_name: str) -> List[Dict[str, str]]:
 def get_resources(skill_key: str) -> List[Dict[str, str]]:
     """Retrieves resources, ensuring a safe fallback if key doesn't exist."""
     resources = RESOURCE_LIBRARY.get(skill_key)
-    return resources if resources is not None else get_fallback_resources(skill_key)
+    selected = resources if resources is not None else get_fallback_resources(skill_key)
+    return [
+        {**resource, "url": canonical_learning_url(resource.get("url"))}
+        for resource in selected
+        if canonical_learning_url(resource.get("url")) is not None
+    ]
 

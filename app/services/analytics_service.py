@@ -11,10 +11,12 @@ from app.models.learning_progress import LearningProgress
 from app.models.resume_history import ResumeHistory
 from app.models.job_application import JobApplication
 from app.services.career_gps_service import CareerGPSService
+from app.services.learning_roadmap_integrity import canonical_progress_items
 from app.models.mock_interview import AssessmentAttempt, MockInterview
 from app.models.user_target import UserTarget
 from app.models.company import Company
 from app.models.company_intelligence import CompanyInsight, StartupInformation
+from app.services.job_visibility_service import candidate_visible_jobs
 
 
 class AnalyticsService:
@@ -25,7 +27,7 @@ class AnalyticsService:
 
     def get_top_skills(self):
 
-        jobs = self.db.query(Job).filter(Job.status == JobStatus.ACTIVE).all()
+        jobs = candidate_visible_jobs(self.db.query(Job)).filter(Job.status == JobStatus.ACTIVE).all()
 
         counter = Counter()
 
@@ -43,7 +45,7 @@ class AnalyticsService:
 
     def get_top_companies(self):
 
-        jobs = self.db.query(Job).filter(Job.status == JobStatus.ACTIVE).all()
+        jobs = candidate_visible_jobs(self.db.query(Job)).filter(Job.status == JobStatus.ACTIVE).all()
 
         counter = Counter()
 
@@ -55,7 +57,7 @@ class AnalyticsService:
 
     def get_jobs_per_company(self):
 
-        jobs = self.db.query(Job).filter(Job.status == JobStatus.ACTIVE).all()
+        jobs = candidate_visible_jobs(self.db.query(Job)).filter(Job.status == JobStatus.ACTIVE).all()
 
         companies = {}
 
@@ -68,23 +70,26 @@ class AnalyticsService:
 
         return companies
 
-    def get_average_match_percentage(self, resume_skills: list[str] | None = None):
+    def get_average_match_percentage(self, user_id: int):
+        latest = (
+            self.db.query(ResumeHistory)
+            .filter(ResumeHistory.user_id == user_id, ResumeHistory.available())
+            .order_by(ResumeHistory.uploaded_at.desc())
+            .first()
+        )
+        if latest is None:
+            return 0.0
 
-        # If resume_skills is None, try to compute using latest resume in DB
-        from app.repositories.resume_history_repository import ResumeHistoryRepository
+        if isinstance(latest.extracted_skills, str):
+            resume_skills = [
+                skill.strip().lower()
+                for skill in latest.extracted_skills.split(",")
+                if skill.strip()
+            ]
+        else:
+            resume_skills = latest.extracted_skills
 
-        if resume_skills is None:
-            repo = ResumeHistoryRepository(self.db)
-            latest = repo.get_latest()
-            if latest is None:
-                return 0.0
-
-            if isinstance(latest.extracted_skills, str):
-                resume_skills = [s.strip().lower() for s in latest.extracted_skills.split(",") if s.strip()]
-            else:
-                resume_skills = latest.extracted_skills
-
-        jobs = self.db.query(Job).filter(Job.status == JobStatus.ACTIVE).all()
+        jobs = candidate_visible_jobs(self.db.query(Job)).filter(Job.status == JobStatus.ACTIVE).all()
 
         percentages = []
 
@@ -102,11 +107,11 @@ class AnalyticsService:
 
         return round(sum(percentages) / len(percentages), 2)
 
-    def get_overview(self):
+    def get_overview(self, user_id: int):
         top_skills = self.get_top_skills()
         top_companies = self.get_top_companies()
         jobs_per_company = self.get_jobs_per_company()
-        avg_match = self.get_average_match_percentage()
+        avg_match = self.get_average_match_percentage(user_id)
 
         return {
             "top_skills": top_skills,
@@ -116,11 +121,11 @@ class AnalyticsService:
         }
 
     def get_placement_analytics(self, user_id: int) -> dict[str, Any]:
-        resume = self.db.query(ResumeHistory).filter_by(user_id=user_id).order_by(ResumeHistory.uploaded_at.desc()).first()
+        resume = self.db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id, ResumeHistory.available()).order_by(ResumeHistory.uploaded_at.desc()).first()
         applications = self.db.query(JobApplication).filter_by(user_id=user_id).order_by(JobApplication.applied_at).all()
         interviews = self.db.query(MockInterview).filter_by(user_id=user_id).order_by(MockInterview.started_at).all()
         attempts = self.db.query(AssessmentAttempt).filter_by(user_id=user_id).all()
-        learning = self.db.query(LearningProgress).filter_by(user_id=user_id).all()
+        learning = canonical_progress_items(self.db, user_id)
         target = self.db.query(UserTarget).filter_by(user_id=user_id, is_active=True).first()
         career = CareerGPSService(self.db).get_dashboard(user_id)
         job_ids = [item.job_id for item in applications if item.job_id]
@@ -136,7 +141,7 @@ class AnalyticsService:
         learning_completed = sum(item.status == "completed" for item in learning)
         skill_demand = Counter()
         company_demand = Counter()
-        active_jobs = self.db.query(Job).filter(Job.status == JobStatus.ACTIVE).all()
+        active_jobs = candidate_visible_jobs(self.db.query(Job)).filter(Job.status == JobStatus.ACTIVE).all()
         resume_skills = self._split_skills(resume.extracted_skills if resume else "")
         jobs_by_company: dict[str, list[Job]] = defaultdict(list)
         for job in active_jobs:
@@ -173,7 +178,7 @@ class AnalyticsService:
         tomorrow = (now + timedelta(days=1)).date()
         for item in self.db.query(JobApplication).filter(JobApplication.user_id == user_id).all():
             if item.interview_date and item.interview_date.date() == tomorrow: notifications.append({"type": "interview", "title": "Interview tomorrow", "detail": item.custom_company_name or "Scheduled interview", "severity": "warning"})
-        resume = self.db.query(ResumeHistory).filter_by(user_id=user_id).order_by(ResumeHistory.uploaded_at.desc()).first()
+        resume = self.db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id, ResumeHistory.available()).order_by(ResumeHistory.uploaded_at.desc()).first()
         if resume is None or (now - resume.uploaded_at).days > 90: notifications.append({"type": "resume", "title": "Resume update needed", "detail": "Upload a current resume for accurate readiness analytics.", "severity": "info"})
         target = self.db.query(UserTarget).filter_by(user_id=user_id, is_active=True).first()
         if target and target.updated_at and (now - target.updated_at).total_seconds() < 86400: notifications.append({"type": "target", "title": "Target changed", "detail": f"Preparation is aligned to {target.company} · {target.role_title}.", "severity": "info"})
@@ -205,7 +210,7 @@ class AnalyticsService:
     def get_dashboard(self, user_id: int, company: str | None = None, role: str | None = None, skill: str | None = None, date_from: str | None = None, date_to: str | None = None) -> dict[str, Any]:
         start = self._parse_date(date_from)
         end = self._parse_date(date_to) or date.today()
-        jobs = self.db.query(Job).filter(Job.status == JobStatus.ACTIVE).all()
+        jobs = candidate_visible_jobs(self.db.query(Job)).filter(Job.status == JobStatus.ACTIVE).all()
         if company:
             jobs = [job for job in jobs if company.casefold() in (job.company or "").casefold()]
         if role:
@@ -214,7 +219,7 @@ class AnalyticsService:
             jobs = [job for job in jobs if job.created_at.date() >= start]
         jobs = [job for job in jobs if job.created_at.date() <= end]
 
-        resume = self.db.query(ResumeHistory).filter_by(user_id=user_id).order_by(ResumeHistory.uploaded_at.desc()).first()
+        resume = self.db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id, ResumeHistory.available()).order_by(ResumeHistory.uploaded_at.desc()).first()
         resume_skills = self._split_skills(resume.extracted_skills if resume else "")
         if skill:
             jobs = [job for job in jobs if skill.casefold() in (job.description or "").casefold()]
@@ -227,7 +232,7 @@ class AnalyticsService:
                 matched_jobs.append(round(len(extracted & resume_skills) / len(extracted) * 100, 2))
         match_percentage = round(sum(matched_jobs) / len(matched_jobs), 2) if matched_jobs else 0
 
-        learning = self.db.query(LearningProgress).filter_by(user_id=user_id).all()
+        learning = canonical_progress_items(self.db, user_id)
         completed_learning = [item for item in learning if item.status == "completed"]
         completed_skills = self._completed_skills(learning)
         projects_completed = len({(item.roadmap_id, item.skill_key, item.item_key) for item in completed_learning if item.item_type == "project"})
@@ -239,7 +244,7 @@ class AnalyticsService:
         trend = self._activity_series(learning, 30)
         return {
             "filters": {"company": company, "role": role, "skill": skill, "date_from": date_from, "date_to": date_to},
-            "resume_statistics": {"uploads": self.db.query(ResumeHistory).filter_by(user_id=user_id).count(), "latest_upload": resume.uploaded_at.isoformat() if resume else None, "skills": len(resume_skills)},
+            "resume_statistics": {"uploads": self.db.query(ResumeHistory).filter(ResumeHistory.user_id == user_id, ResumeHistory.available()).count(), "latest_upload": resume.uploaded_at.isoformat() if resume else None, "skills": len(resume_skills)},
             "job_statistics": {"jobs": len(jobs), "companies": len({job.company for job in jobs}), "applications": self.db.query(JobApplication).filter_by(user_id=user_id).count()},
             "skill_statistics": {"top": [{"name": name, "count": count} for name, count in demand.most_common(12)], "match_percentage": match_percentage, "matched": sorted(resume_skills & set(demand)), "missing": [name for name in demand if name not in resume_skills][:12]},
             "learning_statistics": {"total_items": len(learning), "completed_items": len(completed_learning), "progress": round(len(completed_learning) / len(learning) * 100) if learning else 0, "missions_completed": sum(item.status == "completed" for item in missions)},

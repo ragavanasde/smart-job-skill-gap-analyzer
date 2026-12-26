@@ -10,3 +10,8 @@ export const deleteResumeHistory = async (id: number) => {
     return response.data;
 };
 
+export const compareResumes = async (a: number, b: number) => {
+    const response = await api.get(`/resume/compare?a=${a}&b=${b}`);
+    return response.data;
+};
+

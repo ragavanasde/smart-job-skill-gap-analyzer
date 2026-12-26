@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 from app.jobs.job_skill_extractor import JobSkillExtractor
+from app.services.semantic_skill_matcher import semantic_skill_matcher
 
 
 SECTION_ALIASES = {
@@ -32,8 +33,12 @@ class ATSResumeService:
         sections = self._sections(text)
         contacts = self._contacts(text)
         target_keywords = self._keywords(target_role, target_company, job_description, target_missing_skills or [])
-        matched = sorted({keyword for keyword in target_keywords if self._contains(normalized_text, keyword)})
-        missing = sorted(set(target_keywords) - set(matched))
+        exact_matched = {keyword for keyword in target_keywords if self._contains(normalized_text, keyword)}
+        exact_missing = sorted(set(target_keywords) - exact_matched)
+        # Compatibility call fails closed while semantic inference is disabled.
+        sem_matched, still_missing = semantic_skill_matcher.find_semantic_matches(resume_skills, exact_missing)
+        matched = sorted(exact_matched | set(sem_matched))
+        missing = still_missing
         components = {
             "skills_match": self._score(len(matched), len(target_keywords), 0 if target_keywords else min(100, len(resume_skills) * 5)),
             "resume_structure": self._section_score(sections),
@@ -96,6 +101,10 @@ class ATSResumeService:
     @staticmethod
     def _contains(text: str, keyword: str) -> bool:
         return keyword in text
+
+    @staticmethod
+    def _semantic_available() -> bool:
+        return semantic_skill_matcher.available
 
     @staticmethod
     def _score(numerator: int, denominator: int, fallback: int) -> int:

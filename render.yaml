@@ -5,12 +5,16 @@ services:
     plan: free
     buildCommand: pip install --no-cache-dir -r requirements.txt
     preDeployCommand: python create_tables.py
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /health
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips $TRUSTED_PROXY_IPS
+    healthCheckPath: /ready
     autoDeployTrigger: commit
     envVars:
       - key: ENVIRONMENT
         value: production
+      - key: CODE_EXECUTION_ENABLED
+        value: "false"
+      - key: UNSAFE_LOCAL_EXECUTION_ACKNOWLEDGED
+        value: "false"
       - key: DATABASE_URL
         sync: false
       - key: JWT_SECRET_KEY
@@ -19,8 +23,38 @@ services:
         sync: false
       - key: BACKEND_URL
         sync: false
+      - key: TRUSTED_PROXY_IPS
+        sync: false
       - key: CORS_ORIGINS
         sync: false
+      # Production stays offline by default.  Test Mode belongs only in an
+      # isolated, HTTPS staging service with separately approved credentials.
+      - key: PAYMENT_PROVIDER
+        value: offline
+      - key: RAZORPAY_TEST_MODE_ENABLED
+        value: "false"
+      - key: RESUME_STORAGE_BACKEND
+        value: s3
+      - key: RESUME_S3_ENDPOINT_URL
+        sync: false
+      - key: RESUME_S3_REGION
+        sync: false
+      - key: RESUME_S3_BUCKET
+        sync: false
+      - key: RESUME_S3_PREFIX
+        value: resumes
+      - key: RESUME_S3_ADDRESSING_STYLE
+        value: path
+      - key: RESUME_S3_ENCRYPTION
+        value: AES256
+      - key: RESUME_S3_VERSIONING
+        sync: false
+      - key: RESUME_S3_CONNECT_TIMEOUT_SECONDS
+        value: "3"
+      - key: RESUME_S3_READ_TIMEOUT_SECONDS
+        value: "10"
+      - key: RESUME_S3_MAX_ATTEMPTS
+        value: "2"
       - key: SMTP_HOST
         value: smtp.gmail.com
       - key: SMTP_PORT

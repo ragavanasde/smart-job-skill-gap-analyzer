@@ -16,6 +16,7 @@ import { useState } from "react";
 import { isAxiosError } from "axios";
 import applicationService from "../services/applicationService";
 import type { Job } from "../types/job";
+import CandidateSubmissionDialog from "./CandidateSubmissionDialog";
 
 interface Props {
     job: Job;
@@ -34,11 +35,20 @@ function isValidChipValue(value: string | null | undefined): value is string {
     );
 }
 
+function formatJobDate(value: string | null): string | null {
+    if (!value) return null;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString();
+}
+
 export default function JobCard({ job, isSelected = false, onSelect }: Props) {
     const matchedSkills = job.matched_skills.filter(isValidChipValue);
     const missingSkills = job.missing_skills.filter(isValidChipValue);
+    const postedDate = formatJobDate(job.posted_date);
+    const lastSeenDate = formatJobDate(job.last_seen_at);
     const [applying, setApplying] = useState(false);
 const [applied, setApplied] = useState(false);
+const [consentOpen, setConsentOpen] = useState(false);
 
 const [snackbar, setSnackbar] = useState({
     open: false,
@@ -138,8 +148,29 @@ const applyForJob = async () => {
                             {job.location}
                         </Typography>
                         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
-                            Posted {new Date(job.posted_date).toLocaleDateString()}
+                            {postedDate ? `Posted ${postedDate}` : "Provider posting date unavailable"}
                         </Typography>
+                        {lastSeenDate && (
+                            <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                                Last checked {lastSeenDate}
+                            </Typography>
+                        )}
+                        {job.source && (
+                            <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                                Source:{" "}
+                                {job.source.attribution_url ? (
+                                    <Box
+                                        component="a"
+                                        href={job.source.attribution_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        sx={{ color: "inherit" }}
+                                    >
+                                        {job.source.name}
+                                    </Box>
+                                ) : job.source.name}
+                            </Typography>
+                        )}
 
                     </Box>
 
@@ -150,7 +181,12 @@ const applyForJob = async () => {
                 <Typography variant="subtitle2" color="primary" sx={{ mt: 2 }}>
                     Match: {job.match_percentage}%
                 </Typography>
-                <Chip label={job.status} size="small" color={job.status === "ACTIVE" ? "success" : "default"} sx={{ mt: 1 }} />
+                <Chip
+                    label={job.source_status ?? job.status}
+                    size="small"
+                    color={job.status === "ACTIVE" ? "success" : "default"}
+                    sx={{ mt: 1 }}
+                />
 
                 <Box sx={{ mt: 2 }}>
                     <Typography variant="body2" color="text.secondary">Matched Skills</Typography>
@@ -229,8 +265,14 @@ const applyForJob = async () => {
         ? "Applying..."
         : applied
         ? "Applied"
-        : "Apply"}
+        : "Track application"}
 </Button>
+
+{job.employer_publication_id && (
+    <Button variant="contained" onClick={() => setConsentOpen(true)}>
+        Apply with consent
+    </Button>
+)}
 
 <Button
     variant="outlined"
@@ -263,6 +305,14 @@ const applyForJob = async () => {
         {snackbar.message}
     </Alert>
 </Snackbar>
+        <CandidateSubmissionDialog
+            job={job}
+            open={consentOpen}
+            onClose={() => setConsentOpen(false)}
+            onSubmitted={() => {
+                setSnackbar({ open: true, message: "Consented employer submission recorded.", severity: "success" });
+            }}
+        />
     </>
     );
 }

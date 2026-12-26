@@ -7,7 +7,6 @@ import {
     CardContent,
     Checkbox,
     Chip,
-    CircularProgress,
     Divider,
     LinearProgress,
     List,
@@ -21,6 +20,9 @@ import { Link as RouterLink } from "react-router-dom";
 import { getLearningProgress, getLearningResources, syncLearningProgress, updateLearningProgress, type LearningProgress, type LearningProgressItem, type LearningResource } from "../api/learningApi";
 import { useWorkflow } from "../contexts/WorkflowContext";
 import type { RoadmapSkill, RoadmapTopic } from "../services/roadmapService";
+import CandidateWorkflow from "../components/CandidateWorkflow";
+import { LoadingState } from "../components/PageState";
+import LearningRecommendationsPanel from "../components/LearningRecommendationsPanel";
 
 const MISSIONS = [
     ["watch-course", "Watch Course"],
@@ -50,7 +52,7 @@ function statusLabel(status: LearningProgressItem["status"]) {
 }
 
 export default function LearningDashboard() {
-    const { learningPlan, activeTarget } = useWorkflow();
+    const { learningPlan, activeTarget, setRoadmapProgress, targetReady } = useWorkflow();
     const [progress, setProgress] = useState<LearningProgress | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -91,12 +93,47 @@ export default function LearningDashboard() {
     const totalTopics = learningPlan?.roadmap.reduce((total, skill) => total + skill.topics.length, 0) || 0;
     const completedTopics = learningPlan?.roadmap.reduce((total, skill) => total + skill.topics.filter((topic, index) => progressMap.get(`${skill.skill_key}:topic:${topicDetails(topic, index).key}`)?.status === "completed").length, 0) || 0;
 
+    useEffect(() => {
+        setRoadmapProgress(totalTopics ? Math.round((completedTopics / totalTopics) * 100) : 0);
+    }, [completedTopics, setRoadmapProgress, totalTopics]);
+
+    const todayFocus = useMemo(() => {
+        if (!learningPlan) return null;
+        let topic: { skillName: string; title: string; skillKey: string; itemKey: string } | null = null;
+        let mission: { skillName: string; title: string; skillKey: string; itemKey: string } | null = null;
+        let project: { skillName: string; title: string; skillKey: string; itemKey: string } | null = null;
+        for (const skill of learningPlan.roadmap) {
+            if (!topic) {
+                const inProgress = skill.topics.find((t, i) => progressMap.get(`${skill.skill_key}:topic:${topicDetails(t, i).key}`)?.status === "in_progress");
+                const next = inProgress ?? skill.topics.find((t, i) => !progressMap.get(`${skill.skill_key}:topic:${topicDetails(t, i).key}`) || progressMap.get(`${skill.skill_key}:topic:${topicDetails(t, i).key}`)?.status === "not_started");
+                if (next) { const d = topicDetails(next, skill.topics.indexOf(next)); topic = { skillName: skill.skill, title: d.title, skillKey: skill.skill_key, itemKey: d.key }; }
+            }
+            if (!mission) {
+                const nextMission = MISSIONS.find(([key]) => !progressMap.get(`${skill.skill_key}:mission:${key}`) || progressMap.get(`${skill.skill_key}:mission:${key}`)?.status === "not_started");
+                if (nextMission) mission = { skillName: skill.skill, title: nextMission[1], skillKey: skill.skill_key, itemKey: nextMission[0] };
+            }
+            if (!project) {
+                const nextProject = skill.projects.find((p, i) => { const d = projectDetails(p, i); return !progressMap.get(`${skill.skill_key}:project:${d.key}`) || progressMap.get(`${skill.skill_key}:project:${d.key}`)?.status === "not_started"; });
+                if (nextProject) { const idx = skill.projects.indexOf(nextProject); const d = projectDetails(nextProject, idx); project = { skillName: skill.skill, title: d.title, skillKey: skill.skill_key, itemKey: d.key }; }
+            }
+            if (topic && mission && project) break;
+        }
+        return { topic, mission, project };
+    }, [learningPlan, progressMap]);
+
+    if (!targetReady) return <LoadingState label="Loading your active target and learning plan" />;
+
     if (!learningPlan) {
-        return <Alert severity="info" action={<Button component={RouterLink} to="/jobs" color="inherit">Choose Target</Button>}>Select a scraped company or paste a custom job description to start learning.</Alert>;
+        return (
+            <Stack spacing={3}>
+                <Alert severity="info" action={<Button component={RouterLink} to="/jobs" color="inherit">Choose Target</Button>}>Select a scraped company or paste a custom job description to start learning.</Alert>
+                <LearningRecommendationsPanel scopeKey="no-active-target" />
+            </Stack>
+        );
     }
 
     if (loading && !progress) {
-        return <Box sx={{ display: "grid", placeItems: "center", minHeight: 300 }}><CircularProgress /></Box>;
+        return <LoadingState label="Loading saved learning progress" />;
     }
 
     return (
@@ -113,18 +150,54 @@ export default function LearningDashboard() {
                     )}
                 </Stack>
             </Box>
+            <CandidateWorkflow activeTarget={activeTarget} hasRoadmap progress={totalTopics ? Math.round((completedTopics / totalTopics) * 100) : 0} />
             {error && <Alert severity="error" onClose={() => setError(null)}>{error}</Alert>}
             <Card><CardContent><Stack spacing={1.25}>
                 <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
-                    <Typography variant="h6">Level {progress?.current_level.level ?? 1} · {progress?.current_level.title ?? "Beginner"}</Typography>
-                    <Chip color="primary" label={`${progress?.total_xp ?? 0} XP`} />
+                    <Typography variant="h6">Plan completion</Typography>
+                    <Chip color="primary" label={`${totalTopics ? Math.round((completedTopics / totalTopics) * 100) : 0}% complete`} />
                 </Stack>
                 <LinearProgress variant="determinate" value={totalTopics ? (completedTopics / totalTopics) * 100 : 0} />
                 <Typography variant="body2" color="text.secondary">{completedTopics} of {totalTopics} topics completed · {learningPlan.estimated_days} estimated days</Typography>
-                {progress?.next_level && <Typography variant="caption" color="text.secondary">Next level: {progress.next_level.title} at {progress.next_level.xp} XP</Typography>}
             </Stack></CardContent></Card>
+            {todayFocus && (todayFocus.topic || todayFocus.mission || todayFocus.project) && (
+                <Card sx={{ border: "2px solid", borderColor: "primary.main", borderRadius: 2 }}>
+                    <CardContent>
+                        <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
+                            <Typography variant="h6" sx={{ flex: 1 }}>Today's Focus</Typography>
+                            <Chip label="Start here" color="primary" size="small" />
+                        </Stack>
+                        <Stack spacing={1}>
+                            {todayFocus.topic && (
+                                <Box sx={{ p: 1.5, borderRadius: 1, bgcolor: "action.hover" }}>
+                                    <Typography variant="caption" color="text.secondary">TOPIC · {todayFocus.topic.skillName}</Typography>
+                                    <Typography fontWeight={600}>{todayFocus.topic.title}</Typography>
+                                    <Button size="small" sx={{ mt: 0.5 }} onClick={() => void updateItem({ skill_key: todayFocus.topic!.skillKey, item_type: "topic", item_key: todayFocus.topic!.itemKey, status: "in_progress" })}>Start Topic</Button>
+                                </Box>
+                            )}
+                            {todayFocus.mission && (
+                                <Box sx={{ p: 1.5, borderRadius: 1, bgcolor: "action.hover" }}>
+                                    <Typography variant="caption" color="text.secondary">MISSION · {todayFocus.mission.skillName}</Typography>
+                                    <Typography fontWeight={600}>{todayFocus.mission.title}</Typography>
+                                    <Button size="small" sx={{ mt: 0.5 }} onClick={() => void updateItem({ skill_key: todayFocus.mission!.skillKey, item_type: "mission", item_key: todayFocus.mission!.itemKey, status: "completed" })}>Mark Complete</Button>
+                                </Box>
+                            )}
+                            {todayFocus.project && (
+                                <Box sx={{ p: 1.5, borderRadius: 1, bgcolor: "action.hover" }}>
+                                    <Typography variant="caption" color="text.secondary">PROJECT · {todayFocus.project.skillName}</Typography>
+                                    <Typography fontWeight={600}>{todayFocus.project.title}</Typography>
+                                    <Button size="small" sx={{ mt: 0.5 }} onClick={() => void updateItem({ skill_key: todayFocus.project!.skillKey, item_type: "project", item_key: todayFocus.project!.itemKey, status: "in_progress" })}>Start Project</Button>
+                                </Box>
+                            )}
+                        </Stack>
+                    </CardContent>
+                </Card>
+            )}
             {progress?.gamification && <GamificationSummary gamification={progress.gamification} />}
-            <Card><CardContent><Typography variant="h5" gutterBottom>Verified learning resources</Typography><Stack spacing={1}>{resources.map((resource) => <Box key={resource.id}><Typography component="a" href={resource.url} target="_blank" rel="noreferrer" fontWeight={700}>{resource.title}</Typography><Typography variant="body2" color="text.secondary">{resource.skill} · {resource.resource_type} · {resource.description}</Typography></Box>)}{!resources.length && <Typography color="text.secondary">No verified learning resources are available yet.</Typography>}</Stack></CardContent></Card>
+            <Card><CardContent><Typography variant="h5" gutterBottom>Verified learning resources</Typography><Stack spacing={1}>{resources.map((resource) => <Box key={resource.id}>{resource.url ? <Typography component="a" href={resource.url} target="_blank" rel="noreferrer" fontWeight={700}>{resource.title}</Typography> : <Typography fontWeight={700}>{resource.title} (link unavailable)</Typography>}<Typography variant="body2" color="text.secondary">{resource.skill} · {resource.resource_type} · {resource.description}</Typography></Box>)}{!resources.length && <Typography color="text.secondary">No verified learning resources are available yet.</Typography>}</Stack></CardContent></Card>
+                    <LearningRecommendationsPanel
+                        scopeKey={activeTarget ? `${activeTarget.id}:${activeTarget.roadmap_id || "no-roadmap"}` : "no-active-target"}
+                    />
             {learningPlan.roadmap.map((skill) => <LearningSkillCard key={skill.skill_key} skill={skill} progressMap={progressMap} onUpdate={updateItem} />)}
         </Stack>
     );
@@ -132,14 +205,16 @@ export default function LearningDashboard() {
 
 function GamificationSummary({ gamification }: { gamification: LearningProgress["gamification"] }) {
     const goalValue = (progressValue: number, target: number) => target ? Math.min(100, (progressValue / target) * 100) : 0;
-    return <Stack spacing={2}>
-        <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
-            <Card sx={{ flex: 1 }}><CardContent><Typography variant="h6">Learning Streak</Typography><Typography variant="h3" color="primary">{gamification.current_streak}</Typography><Typography color="text.secondary">days · best {gamification.longest_streak}</Typography></CardContent></Card>
-            <Card sx={{ flex: 1 }}><CardContent><Typography variant="h6">Daily Goal</Typography><LinearProgress sx={{ my: 1 }} variant="determinate" value={goalValue(gamification.daily_goal.progress, gamification.daily_goal.target)} color={gamification.daily_goal.completed ? "success" : "primary"} /><Typography color="text.secondary">{gamification.daily_goal.progress} of {gamification.daily_goal.target} completions · +50 XP</Typography></CardContent></Card>
-            <Card sx={{ flex: 1 }}><CardContent><Typography variant="h6">Weekly Goal</Typography><LinearProgress sx={{ my: 1 }} variant="determinate" value={goalValue(gamification.weekly_goal.progress, gamification.weekly_goal.target)} color={gamification.weekly_goal.completed ? "success" : "primary"} /><Typography color="text.secondary">{gamification.weekly_goal.progress} of {gamification.weekly_goal.target} completions · +300 XP</Typography></CardContent></Card>
+    return <Card variant="outlined"><CardContent><Box component="details">
+        <Typography component="summary" fontWeight={700} sx={{ cursor: "pointer" }}>Optional milestones and achievements</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>Progress completion remains the primary learning measure. These personal milestones do not affect hiring suitability.</Typography>
+        <Stack spacing={2} sx={{ mt: 2 }}>
+            <Typography>Learning streak: {gamification.current_streak} days · personal best {gamification.longest_streak} days · Level {gamification.current_level.level} {gamification.current_level.title} · {gamification.total_xp} XP</Typography>
+            <Box><Typography variant="body2">Daily goal: {gamification.daily_goal.progress} of {gamification.daily_goal.target} completions</Typography><LinearProgress aria-label="Daily optional milestone" sx={{ mt: 0.5 }} variant="determinate" value={goalValue(gamification.daily_goal.progress, gamification.daily_goal.target)} /></Box>
+            <Box><Typography variant="body2">Weekly goal: {gamification.weekly_goal.progress} of {gamification.weekly_goal.target} completions</Typography><LinearProgress aria-label="Weekly optional milestone" sx={{ mt: 0.5 }} variant="determinate" value={goalValue(gamification.weekly_goal.progress, gamification.weekly_goal.target)} /></Box>
+            <Box><Typography variant="body2" fontWeight={700}>Badges and achievements</Typography>{gamification.badges.length ? <Stack direction="row" flexWrap="wrap" useFlexGap spacing={1} sx={{ mt: 1 }}>{gamification.badges.map((badge) => <Chip key={badge.key} size="small" variant="outlined" label={badge.name} title={badge.description} />)}</Stack> : <Typography variant="body2" color="text.secondary">No optional badges yet.</Typography>}</Box>
         </Stack>
-        <Card><CardContent><Typography variant="h6" gutterBottom>Badges & Achievements</Typography>{gamification.badges.length ? <Stack direction="row" flexWrap="wrap" useFlexGap spacing={1}>{gamification.badges.map((badge) => <Chip key={badge.key} color="secondary" label={badge.name} title={badge.description} />)}</Stack> : <Typography color="text.secondary">Complete learning activities to unlock badges.</Typography>}</CardContent></Card>
-    </Stack>;
+    </Box></CardContent></Card>;
 }
 
 function LearningSkillCard({ skill, progressMap, onUpdate }: { skill: RoadmapSkill; progressMap: Map<string, LearningProgressItem>; onUpdate: (item: Omit<LearningProgressItem, "xp_earned">) => Promise<void> }) {

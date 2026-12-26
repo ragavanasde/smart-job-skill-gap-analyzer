@@ -1,4 +1,7 @@
 """Small, idempotent starter bank for the generic preparation experience."""
+from datetime import UTC, datetime
+
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from app.models.content import CodingQuestion, InterviewQuestion, LearningResource
@@ -274,7 +277,49 @@ def seed_content(db: Session) -> dict[str, int]:
             row.verified = True
             row.active = True
     resources = [("Python documentation", "Programming", "Python", "Documentation", "https://docs.python.org/3/"), ("Java documentation", "Programming", "Java", "Documentation", "https://docs.oracle.com/en/java/"), ("JavaScript guide", "Programming", "JavaScript", "Documentation", "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide"), ("TypeScript handbook", "Programming", "TypeScript", "Documentation", "https://www.typescriptlang.org/docs/handbook/intro.html"), ("React documentation", "Frontend", "React", "Documentation", "https://react.dev/learn"), ("HTML guide", "Frontend", "HTML", "Reference", "https://developer.mozilla.org/en-US/docs/Learn/HTML"), ("CSS guide", "Frontend", "CSS", "Reference", "https://developer.mozilla.org/en-US/docs/Learn/CSS"), ("FastAPI documentation", "Backend", "FastAPI", "Documentation", "https://fastapi.tiangolo.com/"), ("REST API basics", "Backend", "REST APIs", "Tutorial", "https://developer.mozilla.org/en-US/docs/Glossary/REST"), ("PostgreSQL documentation", "Database", "PostgreSQL", "Documentation", "https://www.postgresql.org/docs/"), ("SQL tutorial", "Database", "SQL", "Tutorial", "https://www.postgresql.org/docs/current/tutorial.html"), ("Git documentation", "Tools", "Git", "Documentation", "https://git-scm.com/doc"), ("Docker getting started", "Tools", "Docker", "Tutorial", "https://docs.docker.com/get-started/"), ("AWS getting started", "Cloud", "AWS", "Documentation", "https://docs.aws.amazon.com/"), ("Data structures reference", "Computer Science", "Data Structures", "Reference", "https://en.wikipedia.org/wiki/Data_structure"), ("Algorithms reference", "Computer Science", "Algorithms", "Reference", "https://en.wikipedia.org/wiki/Algorithm"), ("DBMS overview", "Computer Science", "DBMS", "Reference", "https://en.wikipedia.org/wiki/Database"), ("Operating systems overview", "Computer Science", "Operating Systems", "Reference", "https://en.wikipedia.org/wiki/Operating_system"), ("Object-oriented programming", "Computer Science", "OOP", "Reference", "https://en.wikipedia.org/wiki/Object-oriented_programming")]
+    # ``create_schema`` intentionally seeds the historical active baseline
+    # before operators apply later migrations.  The mapped R11 columns are not
+    # present at that boundary, so do not issue an ORM SELECT/INSERT that would
+    # mention them.  The legacy insert preserves the original catalog identity;
+    # migration 17 subsequently applies conservative UNKNOWN/UNREVIEWED
+    # metadata without changing these rows or their progress references.
+    resource_columns = {
+        column["name"]
+        for column in inspect(db.bind).get_columns("learning_resources")
+    }
+    has_r11_catalog = {"resource_kind", "review_status", "canonical_url"} <= resource_columns
+    # The historical baseline has a mandatory ``created_at`` column but no
+    # server default.  ORM defaults are therefore unavailable on this raw SQL
+    # compatibility path.  Bind one UTC timestamp to the seed batch explicitly
+    # so baseline initialization and retries satisfy the same convention as
+    # ``LearningResource.created_at`` without changing historical DDL.
+    seeded_at = datetime.now(UTC)
     for title, category, skill, resource_type, url in resources:
+        if not has_r11_catalog:
+            exists = db.execute(
+                text("SELECT 1 FROM learning_resources WHERE title = :title LIMIT 1"),
+                {"title": title},
+            ).first()
+            if exists is None:
+                db.execute(
+                    text(
+                        "INSERT INTO learning_resources "
+                        "(title, description, category, topic, skill, resource_type, url, source, verified, active, created_at) "
+                        "VALUES (:title, :description, :category, :topic, :skill, :resource_type, :url, :source, TRUE, TRUE, :created_at)"
+                    ),
+                    {
+                        "title": title,
+                        "description": f"Authoritative starting point for learning {skill}.",
+                        "category": category,
+                        "topic": skill,
+                        "skill": skill,
+                        "resource_type": resource_type,
+                        "url": url,
+                        "source": title,
+                        "created_at": seeded_at,
+                    },
+                )
+            continue
         if not db.query(LearningResource).filter_by(title=title).first():
             db.add(LearningResource(title=title, description=f"Authoritative starting point for learning {skill}.", category=category, topic=skill, skill=skill, resource_type=resource_type, url=url, source=title, verified=True, active=True))
     db.commit()

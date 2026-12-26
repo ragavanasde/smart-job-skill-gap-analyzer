@@ -2,11 +2,24 @@ import { createTheme } from "@mui/material/styles";
 
 export function getTheme(mode: "light" | "dark") {
     const light = mode === "light";
+    // MUI's default warning main (#ed6c02) is only 3.11:1 against the light
+    // surface, which fails WCAG AA for normal text buttons and Chips. Keep the
+    // warning meaning while selecting a contrast-safe amber/burnt-orange pair
+    // for every warning consumer in both themes.
+    const warning = light
+        ? { main: "#9a3412", light: "#ffedd5", dark: "#7c2d12", contrastText: "#ffffff" }
+        : { main: "#ffcc80", light: "#ffe0b2", dark: "#e65100", contrastText: "#1f1b16" };
+    const secondary = { main: light ? "#007a65" : "#5de1c3" };
+    const error = light
+        ? { main: "#d32f2f", light: "#ef5350", dark: "#c62828", contrastText: "#ffffff" }
+        : { main: "#ef5350", light: "#e57373", dark: "#ef5350", contrastText: "#1f1b16" };
     return createTheme({
         palette: {
             mode,
             primary: { main: light ? "#3659d9" : "#aebdff" },
-            secondary: { main: light ? "#008a72" : "#5de1c3" },
+            secondary,
+            error,
+            warning,
             background: { default: light ? "#f6f7fb" : "#10131a", paper: light ? "#ffffff" : "#181d27" },
         },
         components: {
